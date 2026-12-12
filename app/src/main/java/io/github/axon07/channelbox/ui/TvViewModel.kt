@@ -1903,6 +1903,26 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         app, RemoteApi(this, repo) { cmd -> remoteQueue.trySend(cmd) },
     ).also { it.start() }
 
+    /** Adds the free guides for the Lebanese, MBC and Nat Geo channels once (removable in Settings). */
+    private val guideSeed = viewModelScope.launch {
+        val prefs = app.getSharedPreferences("phone_remote", android.content.Context.MODE_PRIVATE)
+        if (prefs.getBoolean("guides_v1", false)) return@launch
+        val have = c.settings.current().epgSources.map { it.url.trim().lowercase() }.toSet()
+        var added = false
+        io.github.axon07.channelbox.data.KnownGuides.sources.forEach { (name, url) ->
+            if (url.lowercase() !in have) {
+                c.settings.saveEpgSource(
+                    io.github.axon07.channelbox.data.EpgSource(
+                        id = io.github.axon07.channelbox.data.EpgSource.newId(), name = name, url = url, isDefault = true,
+                    )
+                )
+                added = true
+            }
+        }
+        prefs.edit().putBoolean("guides_v1", true).apply()
+        if (added) updateGuideNow()
+    }
+
     // ---- Lists, guide, favourites ---------------------------------------------------------
 
     fun setFilter(filter: ChannelFilter) {

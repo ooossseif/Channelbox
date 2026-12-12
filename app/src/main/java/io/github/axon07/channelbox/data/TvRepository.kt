@@ -697,7 +697,7 @@ class TvRepository(
         tvgNames: Map<String, String>,
     ): Int {
         val matcher = EpgMatcher(
-            channels.map { ch -> EpgMatcher.Candidate(ch.id, ch.epgId, listOfNotNull(tvgNames[ch.id], ch.name)) }
+            channels.map { ch -> EpgMatcher.Candidate(ch.id, ch.epgId, listOfNotNull(tvgNames[ch.id], ch.name) + KnownGuides.extraNames(ch.name)) }
         )
         val now = System.currentTimeMillis()
         val keepFrom = now - settings.current().guidePastHours.coerceIn(1, 24 * 14) * HOUR

@@ -54,3 +54,33 @@ object KnownLogos {
     /** The real logo for this channel name, or null to keep the provider's picture. */
     fun forName(name: String): String? = key(name)?.let { byKey[it] }?.let { BASE + it }
 }
+
+/**
+ * Free TV guides (XMLTV) for the Lebanese, MBC and Nat Geo Abu Dhabi channels, added once on first
+ * start (they can be removed in Settings → TV guide sources), and extra names that link a channel
+ * to its guide when the provider's name differs ("ALJADEED TV HD" ~ "Al Jadeed").
+ */
+object KnownGuides {
+    /** name → link. epgshare01 is rebuilt daily; elCinema (via daoudeddy/xmltv-epg) adds a few Lebanese channels. */
+    val sources: List<Pair<String, String>> = listOf(
+        "Arabic (epgshare01 AE)" to "https://epgshare01.online/epgshare01/epg_ripper_AE1.xml.gz",
+        "Saudi (epgshare01 SA)" to "https://epgshare01.online/epgshare01/epg_ripper_SA2.xml.gz",
+        "elCinema Arabic" to "https://github.com/daoudeddy/xmltv-epg/releases/latest/download/epg-elcinema-ar.xml",
+    )
+
+    private val aliases: Map<String, List<String>> = mapOf(
+        "aljadeed" to listOf("Al Jadeed", "الجديد"),
+        "mtvlebanon" to listOf("MTV Lebanon", "إم تي في"),
+        "lbc" to listOf("LBC Sat"),
+        "lbcsat" to listOf("LBC Sat"),
+        "lbcinternational" to listOf("LBCI", "إل بي سي آي"),
+        "almanar" to listOf("Al Manar", "Al-Manar", "المنار"),
+        "almayadeen" to listOf("Al Mayadeen"),
+        "teleliban" to listOf("Tele Liban", "تلفزيون لبنان"),
+        "mbcmasr1" to listOf("MBC Masr", "MBC1 Masr"),
+        "natgeoabudhabi" to listOf("National Geographic Abu Dhabi"),
+    )
+
+    /** Extra guide names to try for this channel. */
+    fun extraNames(channelName: String): List<String> = KnownLogos.key(channelName)?.let { aliases[it] }.orEmpty()
+}
