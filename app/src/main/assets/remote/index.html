@@ -37,7 +37,7 @@
   .bar { height:5px; background:#333; } .bar i { display:block; height:100%; background:var(--acc); }
   .row { display:flex; align-items:center; gap:10px; background:var(--card); border-radius:12px; padding:14px; margin-bottom:10px; }
   .row .n { color:var(--dim); font-size:16px; min-width:34px; }
-  .logo { width:56px; height:56px; border-radius:10px; flex:none; display:flex; align-items:center; justify-content:center;
+  .logo { width:56px; height:56px; font-size:16px; border-radius:10px; flex:none; display:flex; align-items:center; justify-content:center;
     font-weight:700; font-size:16px; color:#fff; overflow:hidden; letter-spacing:.3px; }
   .logo img { width:100%; height:100%; object-fit:contain; padding:4px; }
   .logo.real { background:#0b0c10 !important; border:1px solid var(--line); }
@@ -174,7 +174,23 @@ function cards(items, onTap) {
 }
 // Channel badge: the real logo when the provider has one, otherwise the short name on a colour
 // that is always the same for that channel.
+// "SHAHID VIP - باب الحارة" → show "باب الحارة", label "SHAHID VIP"
+function chanParts(name) {
+  const n = String(name), i = n.lastIndexOf(' - ');
+  return i > 0 ? { main: n.slice(i + 3).trim(), sub: n.slice(0, i).trim() } : { main: n, sub: '' };
+}
+const genres = { 'home cinema': 'سينما', cinema: 'أفلام', cima: 'أفلام', aflam: 'أفلام', film: 'أفلام', action: 'أكشن',
+  comedy: 'كوميدي', drama: 'دراما', family: 'عائلي', mix: 'منوّع', show: 'شو', time: 'تايم', alwan: 'ألوان', zaman: 'زمان',
+  classic: 'زمان', masrahiaat: 'مسرح', marvel: 'مارفل', turki: 'تركي', asian: 'آسيوي', bollywood: 'هندي',
+  wrestling: 'مصارعة', animation: 'كرتون', clip: 'كليب', '3d': '3D' };
 function shortName(name) {
+  const g = String(name).match(/^\s*(netflix|shahid)\s+(.+?)(\s+en)?\s*$/i);
+  if (g && genres[g[2].toLowerCase()]) return genres[g[2].toLowerCase()];
+  name = chanParts(name).main;
+  if (/[\u0600-\u06FF]/.test(name)) {
+    const w = name.replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/)[0] || '?';
+    return (w.length > 3 && w.startsWith('ال') ? w.slice(2) : w)[0];
+  }
   const words = String(name).replace(/\b(HD|FHD|SD|4K|UHD|TV|HEVC)\b/gi, ' ').replace(/[^\p{L}\p{N} ]/gu, ' ')
     .trim().split(/\s+/).filter(Boolean);
   if (!words.length) return '?';
@@ -218,7 +234,7 @@ const tabs = {
         <div class="row ${c.now ? 'now' : ''}" data-id="${esc(c.id)}" data-name="${esc(c.name)}">
           ${logo(c, uses)}
           <span class="n">${esc(c.number)}</span>
-          <div class="grow"><div>${esc(c.name)}</div><div class="g">${esc(c.group)}</div></div>
+          ${(() => { const p = chanParts(c.name); return `<div class="grow"><div dir="auto">${esc(p.main)}</div><div class="g">${esc(p.sub || c.group)}</div></div>`; })()}
         </div>`).join('') || '<div class="empty">ما في نتائج</div>';
       $('#cl').querySelectorAll('.row').forEach(el => el.onclick = () => {
         document.querySelectorAll('#cl .row').forEach(x => x.classList.toggle('now', x === el));

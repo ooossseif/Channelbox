@@ -200,6 +200,9 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         }.distinctUntilChanged()
 
     private val posterJob = viewModelScope.launch(Dispatchers.IO) {
+        // Shows whose channel uses a short name, and part numbers allowed after a title.
+        val showAliases = mapOf("طاش" to "طاش ما طاش")
+        val partSuffix = Regex("""^(ج|جزء|الجزء)?\d{1,2}$""")
         combine(repo.favoriteOrder, savedRows) { fav, rows -> fav to rows }.collectLatest { (fav, rows) ->
             val byId = rows.associateBy { it.id }
             repeat(6) { attempt ->
@@ -207,11 +210,16 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
                 for (id in fav) {
                     val ch = byId[id] ?: continue
                     if (io.github.axon07.channelbox.data.KnownLogos.forName(ch.name) != null) continue
-                    val query = showQuery(ch.name)
+                    // Only channels named after a show: "SHAHID VIP - باب الحارة" → "باب الحارة".
+                    if (!ch.name.contains(" - ")) continue
+                    val query = showAliases[showQuery(ch.name)] ?: showQuery(ch.name)
                     val want = titleKey(query)
-                    if (want.length < 3) continue
-                    val hit = runCatching { repo.vod.search(io.github.axon07.channelbox.data.VodKind.SERIES, query, 20) }.getOrNull()
-                        ?.firstOrNull { !it.poster.isNullOrBlank() && titleKey(it.title).startsWith(want) }
+                    if (want.length < 2) continue
+                    val found = runCatching { repo.vod.search(io.github.axon07.channelbox.data.VodKind.SERIES, query, 30) }.getOrNull()
+                        .orEmpty().filter { !it.poster.isNullOrBlank() }
+                    // The same title, or the same title with a part number ("باب الحارة ج13"); never another show.
+                    val hit = found.firstOrNull { titleKey(it.title) == want }
+                        ?: found.firstOrNull { val k = titleKey(it.title); k.startsWith(want) && partSuffix.matches(k.removePrefix(want)) }
                     if (hit != null) out[id] = hit.poster!!
                 }
                 posterLogos.value = out
@@ -221,8 +229,8 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** "باب الحارة HD" → "باب الحارة" */
-    private fun showQuery(name: String) = name
+    /** "SHAHID VIP - باب الحارة HD" → "باب الحارة" */
+    private fun showQuery(name: String) = name.substringAfterLast(" - ")
         .replace(Regex("""(?i)\b(hd|fhd|sd|4k|tv)\b"""), " ")
         .replace(Regex("""\s+"""), " ").trim()
 
