@@ -39,7 +39,7 @@ class XmlTvParserTest {
         val channels = mutableListOf<Pair<String, List<String>>>()
         val titles = mutableListOf<String>()
         XmlTvParser(parser).parse(
-            onChannel = { id, names -> channels += id to names },
+            onChannel = { id, names, _ -> channels += id to names },
             onProgramme = { _, _, _, title, desc ->
                 titles += title
                 assertEquals("News.", desc)
@@ -59,13 +59,13 @@ class XmlTvParserTest {
             </tv>"""
         val parser = KXmlParser().apply { setInput(StringReader(xml)) }
         val titles = ArrayList<String>()
-        XmlTvParser(parser).parse({ _, _ -> }, { _, _, _, title, _ -> titles += title })
+        XmlTvParser(parser).parse({ _, _, _ -> }, { _, _, _, title, _ -> titles += title })
         assertEquals(listOf("One"), titles)
     }
 
     @Test(expected = java.io.IOException::class)
     fun notAGuideAtAllIsAnError() {
         val parser = KXmlParser().apply { setInput(StringReader("</tv>")) }
-        XmlTvParser(parser).parse({ _, _ -> }, { _, _, _, _, _ -> })
+        XmlTvParser(parser).parse({ _, _, _ -> }, { _, _, _, _, _ -> })
     }
 }
