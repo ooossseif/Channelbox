@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -673,6 +674,38 @@ private fun TvAppContent(vm: TvViewModel, settings: AppSettings) {
             if (i >= 0) guide.row = i
         } else {
             vm.tuneNumber(n)
+        }
+    }
+
+    // ---- Phone remote: commands from the web page on the home network -------------------------
+
+    val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(Unit) {
+        // Only while on screen: Channelbox is brought to the front first, so live TV resuming on
+        // start doesn't replace what the phone asked for.
+        remoteLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            vm.remoteCommands.collect { cmd ->
+                when (cmd) {
+                    is RemoteCommand.PlayVod -> {
+                        vm.enterLibrary()
+                        startVod(cmd.item, cmd.show, cmd.at)
+                    }
+                    is RemoteCommand.Tune -> {
+                        if (mode == Mode.PLAYBACK) leavePlayback()
+                        vm.leaveLibrary()
+                        tuneAndWatch(cmd.channel)
+                    }
+                    is RemoteCommand.Key -> when (cmd.key) {
+                        "pause" -> if (mode == Mode.PLAYBACK) togglePause() else vm.playPauseLive()
+                        "rew" -> if (mode == Mode.PLAYBACK) seekBy(-30_000L)
+                        "fwd" -> if (mode == Mode.PLAYBACK) seekBy(30_000L)
+                        "stop" -> if (mode == Mode.PLAYBACK) leavePlayback()
+                        "up" -> if (mode != Mode.PLAYBACK) vm.zap(1)
+                        "down" -> if (mode != Mode.PLAYBACK) vm.zap(-1)
+                        else -> Unit
+                    }
+                }
+            }
         }
     }
 

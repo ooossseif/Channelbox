@@ -130,6 +130,14 @@ interface VodDao {
     @Query("SELECT * FROM vod_progress WHERE id = :id")
     suspend fun progress(id: String): VodProgressEntity?
 
+    /** One movie, show or episode (phone remote). */
+    @Query("SELECT * FROM vod WHERE id = :id LIMIT 1")
+    suspend fun byId(id: String): VodEntity?
+
+    /** The episode of [showId] watched most recently (phone remote "Continue watching"). */
+    @Query("SELECT * FROM vod_progress WHERE showId = :showId ORDER BY updated DESC LIMIT 1")
+    suspend fun latestForShow(showId: String): VodProgressEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveProgress(p: VodProgressEntity)
 

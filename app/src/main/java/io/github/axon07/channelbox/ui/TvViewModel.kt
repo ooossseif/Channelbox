@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -1883,8 +1884,20 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     fun onBackground() = player.stop()
 
     override fun onCleared() {
+        remote.stop()
         player.release()
     }
+
+    // ---- Phone remote (web app on the home network) ----------------------------------------
+
+    private val remoteQueue = kotlinx.coroutines.channels.Channel<RemoteCommand>(8)
+
+    /** Play / tune / key presses sent from the phone page; collected by the TV screen. */
+    val remoteCommands: Flow<RemoteCommand> = remoteQueue.receiveAsFlow()
+
+    val remote = io.github.axon07.channelbox.system.RemoteServer(
+        app, RemoteApi(this, repo) { cmd -> remoteQueue.trySend(cmd) },
+    ).also { it.start() }
 
     // ---- Lists, guide, favourites ---------------------------------------------------------
 

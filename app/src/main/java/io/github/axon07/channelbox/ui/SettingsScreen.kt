@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -395,6 +396,31 @@ private fun PlaylistSettings(
     val openFile = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let { vm.restoreFrom(it) } }
+    // Phone remote: the address of the web app (open it on a phone, then "Add to Home Screen").
+    var showRemoteQr by remember { mutableStateOf(false) }
+    val remoteAddress = vm.remote.address
+    SettingCard(
+        title = "Phone remote",
+        description = (remoteAddress ?: "Connect the box to Wi-Fi first") +
+            " – open it on your phone (same Wi-Fi) to send shows, movies and channels to the TV. Press OK for a QR code",
+        onClick = { showRemoteQr = !showRemoteQr },
+    )
+    if (showRemoteQr && remoteAddress != null) {
+        val qr = remember(remoteAddress) {
+            io.github.axon07.channelbox.system.PhoneLink.qrCode(remoteAddress)
+        }
+        Box(
+            Modifier.padding(vertical = 8.dp).clip(RoundedCornerShape(10.dp))
+                .background(androidx.compose.ui.graphics.Color.White).padding(8.dp)
+        ) {
+            androidx.compose.foundation.Image(
+                bitmap = qr.asImageBitmap(),
+                contentDescription = "QR code",
+                filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
+                modifier = Modifier.size(180.dp),
+            )
+        }
+    }
     SettingCard(
         title = "Back up data",
         description = "Save playlists, settings, favourites and channel changes to a file. It includes your logins – keep it private",

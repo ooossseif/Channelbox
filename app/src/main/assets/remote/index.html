@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Channelbox">
+<meta name="theme-color" content="#0e0f13">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Channelbox</title>
+<style>
+  :root { --bg:#0e0f13; --card:#1a1c23; --line:#2a2d36; --text:#f2f3f5; --dim:#9aa0ab; --acc:#4f8cff; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; background:var(--bg); color:var(--text);
+    font:16px/1.4 -apple-system, "SF Arabic", system-ui, sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:rgba(14,15,19,.92); backdrop-filter:blur(12px);
+    padding:calc(env(safe-area-inset-top) + 10px) 14px 8px; border-bottom:1px solid var(--line); }
+  h1 { margin:0 0 8px; font-size:20px; }
+  #now { font-size:13px; color:var(--dim); min-height:18px; }
+  main { padding:12px 14px calc(env(safe-area-inset-bottom) + 92px); }
+  nav { position:fixed; bottom:0; left:0; right:0; display:flex; background:#15161c; border-top:1px solid var(--line);
+    padding-bottom:env(safe-area-inset-bottom); z-index:6; }
+  nav button { flex:1; background:none; border:0; color:var(--dim); padding:10px 2px 8px; font:inherit; font-size:12px; }
+  nav button b { display:block; font-size:20px; font-weight:400; }
+  nav button.on { color:var(--acc); }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  .item { background:var(--card); border-radius:10px; overflow:hidden; position:relative; }
+  .item img, .item .ph { width:100%; aspect-ratio:2/3; object-fit:cover; display:block; background:#23262f; }
+  .item .ph { display:flex; align-items:center; justify-content:center; color:var(--dim); font-size:12px; padding:6px; text-align:center; }
+  .item .t { font-size:12px; padding:6px 6px 8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .bar { height:3px; background:#333; } .bar i { display:block; height:100%; background:var(--acc); }
+  .row { display:flex; align-items:center; gap:10px; background:var(--card); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
+  .row .n { color:var(--dim); font-size:13px; min-width:26px; }
+  .row .g { color:var(--dim); font-size:12px; }
+  .row.now { outline:2px solid var(--acc); }
+  .row .grow { flex:1; min-width:0; } .row .grow div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tools { display:flex; gap:8px; margin-bottom:12px; }
+  input, select { flex:1; min-width:0; background:var(--card); color:var(--text); border:1px solid var(--line);
+    border-radius:10px; padding:10px; font:inherit; }
+  .back { background:none; border:0; color:var(--acc); font:inherit; padding:0 0 10px; }
+  .empty { color:var(--dim); text-align:center; padding:40px 10px; }
+  .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; max-width:340px; margin:20px auto; }
+  .pad button { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:16px;
+    padding:20px 0; font-size:26px; }
+  .pad button:active, .item:active, .row:active { opacity:.6; }
+  .pad .wide { grid-column:span 3; font-size:17px; }
+  #toast { position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 80px); transform:translateX(-50%);
+    background:#2b2f3a; padding:10px 16px; border-radius:20px; font-size:14px; opacity:0; transition:opacity .2s; z-index:9; pointer-events:none; }
+  #toast.show { opacity:1; }
+</style>
+</head>
+<body>
+<header><h1 id="title">متابعة المشاهدة</h1><div id="now"></div></header>
+<main id="view"></main>
+<nav>
+  <button data-tab="continue" class="on"><b>▶︎</b>متابعة</button>
+  <button data-tab="series"><b>▦</b>مسلسلات</button>
+  <button data-tab="movie"><b>◼︎</b>أفلام</button>
+  <button data-tab="channels"><b>☰</b>القنوات</button>
+  <button data-tab="remote"><b>◉</b>ريموت</button>
+</nav>
+<div id="toast"></div>
+<script>
+const $ = s => document.querySelector(s);
+const view = $('#view');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function get(name, params = {}) {
+  const r = await fetch('api/' + name + '?' + new URLSearchParams(params), { cache: 'no-store' });
+  return r.json();
+}
+async function post(name, params) {
+  const r = await fetch('api/' + name, { method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(params) });
+  return r.json();
+}
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 1800); }
+function loading() { view.innerHTML = '<div class="empty">عم يحمّل…</div>'; }
+function failed() { view.innerHTML = '<div class="empty">ما قدرت أوصل للتلفزيون.<br>تأكد إنك عنفس الواي فاي وإنو البوكس شغّال.</div>'; }
+
+async function play(type, id, label) {
+  try {
+    const r = await post('play', { type, id });
+    toast(r.error ? 'ما زبط: ' + r.error : 'عم يشتغل عالتلفزيون: ' + label);
+  } catch { toast('ما قدرت أوصل للتلفزيون'); }
+}
+
+function cards(items, onTap) {
+  if (!items.length) return '<div class="empty">ما في شي هون بعد</div>';
+  return '<div class="grid">' + items.map((it, i) => `
+    <div class="item" data-i="${i}">
+      ${it.poster ? `<img loading="lazy" src="${esc(it.poster)}" onerror="this.outerHTML='<div class=ph>${esc(it.title).replace(/'/g,'')}</div>'">`
+                  : `<div class="ph">${esc(it.title)}</div>`}
+      ${it.pct ? `<div class="bar"><i style="width:${Math.min(100, it.pct)}%"></i></div>` : ''}
+      <div class="t">${esc(it.title)}</div>
+    </div>`).join('') + '</div>';
+}
+function bindCards(items, onTap) {
+  view.querySelectorAll('.item').forEach(el => el.onclick = () => onTap(items[+el.dataset.i]));
+}
+
+// ---- Tabs ----
+const tabs = {
+  async continue() {
+    $('#title').textContent = 'متابعة المشاهدة';
+    loading();
+    const items = await get('continue');
+    view.innerHTML = cards(items);
+    bindCards(items, it => play(it.kind, it.id, it.title));
+  },
+  series() { return library('series', 'مسلسلات'); },
+  movie() { return library('movie', 'أفلام'); },
+  async channels(all = false) {
+    $('#title').textContent = 'القنوات';
+    loading();
+    const list = await get('channels', all ? { all: 1 } : {});
+    view.innerHTML = `<div class="tools"><input id="cq" placeholder="ابحث عن قناة"></div><div id="cl"></div>`;
+    const draw = q => {
+      const f = q ? list.filter(c => c.name.toLowerCase().includes(q.toLowerCase())) : list;
+      $('#cl').innerHTML = f.map(c => `
+        <div class="row ${c.now ? 'now' : ''}" data-id="${esc(c.id)}" data-name="${esc(c.name)}">
+          <span class="n">${esc(c.number)}</span>
+          <div class="grow"><div>${esc(c.name)}</div><div class="g">${esc(c.group)}</div></div>
+        </div>`).join('') || '<div class="empty">ما في نتائج</div>';
+      $('#cl').querySelectorAll('.row').forEach(el => el.onclick = () => play('channel', el.dataset.id, el.dataset.name));
+    };
+    $('#cq').oninput = e => draw(e.target.value.trim());
+    draw('');
+  },
+  remote() {
+    $('#title').textContent = 'ريموت';
+    view.innerHTML = `<div class="pad">
+      <span></span><button data-k="up">▲</button><span></span>
+      <button data-k="fwd">⏩</button><button data-k="pause">⏯</button><button data-k="rew">⏪</button>
+      <span></span><button data-k="down">▼</button><span></span>
+      <button class="wide" data-k="stop">⏹ وقّف ورجّع للقنوات</button>
+    </div>
+    <div class="empty" style="padding:6px">▲ ▼ بتقلّب القنوات · ⏪ ⏩ ٣٠ ثانية</div>`;
+    view.querySelectorAll('[data-k]').forEach(b => b.onclick = async () => {
+      try { await post('key', { k: b.dataset.k }); if (navigator.vibrate) navigator.vibrate(15); }
+      catch { toast('ما قدرت أوصل للتلفزيون'); }
+    });
+  },
+};
+
+async function library(kind, title) {
+  $('#title').textContent = title;
+  loading();
+  const cats = await get('categories', { kind });
+  view.innerHTML = `<div class="tools">
+      <input id="q" placeholder="ابحث" type="search">
+      <select id="cat"><option value="">كل الأقسام</option>
+        ${cats.map(c => `<option value="${esc(c.name)}">${esc(c.name)} (${c.count})</option>`).join('')}
+      </select></div><div id="res"></div>`;
+  const load = async () => {
+    const q = $('#q').value.trim(), cat = $('#cat').value;
+    $('#res').innerHTML = '<div class="empty">عم يحمّل…</div>';
+    const items = await get('list', { kind, q, cat, limit: 150 });
+    $('#res').innerHTML = cards(items);
+    $('#res').querySelectorAll('.item').forEach(el => el.onclick = () => {
+      const it = items[+el.dataset.i];
+      kind === 'series' ? episodes(it, () => library(kind, title)) : play('movie', it.id, it.title);
+    });
+  };
+  let h; $('#q').oninput = () => { clearTimeout(h); h = setTimeout(load, 350); };
+  $('#cat').onchange = load;
+  load();
+}
+
+async function episodes(show, back) {
+  $('#title').textContent = show.title;
+  loading();
+  const eps = await get('episodes', { id: show.id });
+  const seasons = [...new Set(eps.map(e => e.season))];
+  view.innerHTML = `<button class="back">‹ رجوع</button>
+    <div class="row" id="resume"><div class="grow"><div>▶︎ كمّل من وين وقفت</div></div></div>
+    ${seasons.map(s => `<h3 style="margin:16px 0 8px;font-size:15px;color:var(--dim)">الموسم ${esc(s)}</h3>` +
+      eps.filter(e => e.season === s).map(e => `
+        <div class="row" data-id="${esc(e.id)}">
+          <span class="n">${esc(e.episode)}</span>
+          <div class="grow"><div>${esc(e.title)}</div>
+            ${e.pct ? `<div class="bar" style="margin-top:6px"><i style="width:${Math.min(100, e.pct)}%"></i></div>` : ''}</div>
+        </div>`).join('')).join('')}`;
+  view.querySelector('.back').onclick = back;
+  $('#resume').onclick = () => play('series', show.id, show.title);
+  view.querySelectorAll('.row[data-id]').forEach(el =>
+    el.onclick = () => play('episode', el.dataset.id, show.title));
+}
+
+let current = 'continue';
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === b));
+  current = b.dataset.tab;
+  window.scrollTo(0, 0);
+  tabs[current]().catch(failed);
+});
+
+async function refreshNow() {
+  try {
+    const n = await get('now');
+    $('#now').textContent = n.channel ? (n.playing ? '● ' : '❚❚ ') + n.channel : '';
+  } catch { $('#now').textContent = ''; }
+}
+setInterval(refreshNow, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshNow(); if (current === 'continue') tabs.continue().catch(failed); } });
+refreshNow();
+tabs.continue().catch(failed);
+</script>
+</body>
+</html>
