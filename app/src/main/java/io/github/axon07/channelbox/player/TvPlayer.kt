@@ -102,6 +102,7 @@ class TvPlayer(
     private var attempt = 0
     private var confirmed = false // the current type has played at least once
     private var retries = 0
+    private var vodRetries = 0
     private var widevineL3 = false
     private var onDemand = false
 
@@ -330,6 +331,7 @@ class TvPlayer(
         attempt = 0
         confirmed = false
         retries = 0
+        vodRetries = 0
         refusals = 0
         widevineL3 = false
         start()
@@ -534,6 +536,22 @@ class TvPlayer(
             return
         }
         if (!isLive) {
+            // Movies and episodes: a busy provider often answers on the second or third try.
+            if (vodRetries < 3) {
+                vodRetries++
+                val current = spec
+                val at = exo.currentPosition.takeIf { it > 0 } ?: startPosition
+                _status.value = PlayerStatus.Error("Retrying… ($reason)")
+                handler.removeCallbacksAndMessages(null)
+                handler.postDelayed({
+                    if (spec === current && !isLive) {
+                        startPosition = at
+                        attempt = 0
+                        start()
+                    }
+                }, vodRetries * 2_000L)
+                return
+            }
             _status.value = PlayerStatus.Error("Can't play this ($reason)")
             return
         }
@@ -544,7 +562,8 @@ class TvPlayer(
         val current = spec ?: return
         retries++
         _status.value = PlayerStatus.Error(message)
-        val delayMs = (retries * 3_000L).coerceAtMost(30_000L)
+        // Quick at first (1, 2, 3 s: busy providers often answer at once), then slower.
+        val delayMs = (if (retries <= 3) retries * 1_000L else (retries - 2) * 3_000L).coerceAtMost(30_000L)
         handler.removeCallbacksAndMessages(null)
         handler.postDelayed({
             if (spec === current && isLive) {

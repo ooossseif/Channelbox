@@ -27,7 +27,12 @@ import java.util.Locale
  * your order, and your channel & group changes (names, numbers, order, hidden, locked).
  * Recordings and the downloaded channel lists / guide aren't included – they reload by themselves.
  */
-class Backup(private val context: Context, private val db: AppDatabase, private val settings: SettingsStore) {
+class Backup(
+    private val context: Context,
+    private val db: AppDatabase,
+    private val settings: SettingsStore,
+    private val profiles: io.github.axon07.channelbox.system.ProfileStore? = null,
+) {
 
     fun suggestedName(): String =
         "channelbox-backup-" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) + ".json"
@@ -41,6 +46,7 @@ class Backup(private val context: Context, private val db: AppDatabase, private 
             put("created", System.currentTimeMillis())
             put("settings", settings.exportAll())
             put("favorites", buildJsonArray { favorites.forEach { add(JsonPrimitive(it)) } })
+            profiles?.let { p -> runCatching { put("profiles", Json.parseToJsonElement(p.exportJson().toString())) } }
             put("overrides", buildJsonArray {
                 overrides.forEach { o ->
                     add(buildJsonObject {
@@ -74,6 +80,9 @@ class Backup(private val context: Context, private val db: AppDatabase, private 
                 position = s("position")?.toIntOrNull(),
             )
         }.orEmpty()
+        (root["profiles"] as? JsonObject)?.let { p ->
+            runCatching { profiles?.importJson(org.json.JSONObject(p.toString())) }
+        }
         db.withTransaction {
             db.channels().clearFavorites()
             db.channels().addFavorites(favorites.mapIndexed { i, id -> FavoriteEntity(id, i) })

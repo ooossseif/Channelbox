@@ -21,13 +21,16 @@ import kotlin.concurrent.thread
  * The address has a fixed port and a private code that stays the same between starts, so a
  * home-screen icon keeps working. Requests from outside the local network are refused.
  */
-class RemoteServer(private val context: Context, private val api: Api) {
+class RemoteServer(private val context: Context, private val profiles: ProfileStore) {
 
     /** What the page can ask for. Each call returns JSON text (object or array). */
     interface Api {
         fun get(name: String, params: Map<String, String>): String?
         fun post(name: String, params: Map<String, String>): String?
     }
+
+    /** The full remote, attached while Channelbox's screen exists; null = only wake the app. */
+    @Volatile var api: Api? = null
 
     private val prefs = context.getSharedPreferences("phone_remote", Context.MODE_PRIVATE)
     val token: String = prefs.getString("token", null) ?: buildString {
@@ -54,6 +57,7 @@ class RemoteServer(private val context: Context, private val api: Api) {
             ?: return
         server = ss
         port = ss.localPort
+        thread(name = "phone-remote-mdns", isDaemon = true) { startMdns() }
         thread(name = "phone-remote", isDaemon = true) {
             while (!ss.isClosed) {
                 val socket = runCatching { ss.accept() }.getOrNull() ?: break
@@ -66,6 +70,30 @@ class RemoteServer(private val context: Context, private val api: Api) {
         runCatching { server?.close() }
         server = null
         port = 0
+        runCatching { mdns?.close() }
+        mdns = null
+        runCatching { multicastLock?.release() }
+        multicastLock = null
+    }
+
+    // ---- channelbox.local ----------------------------------------------------------------------
+
+    @Volatile private var mdns: javax.jmdns.JmDNS? = null
+    @Volatile private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
+
+    /** The same page as [address] under a name that survives a new IP address (most phones). */
+    val nameAddress: String? get() = if (mdns != null && port != 0) "http://$HOST.local:$port/$token/" else null
+
+    /** Answers "channelbox.local" on the home network, so a phone can find the box by name. */
+    private fun startMdns() {
+        runCatching {
+            val ip = PhoneLink.lanAddress() ?: return
+            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            multicastLock = wifi?.createMulticastLock("channelbox-remote")?.apply { setReferenceCounted(false); acquire() }
+            val jm = javax.jmdns.JmDNS.create(ip, HOST)
+            jm.registerService(javax.jmdns.ServiceInfo.create("_http._tcp.local.", "Channelbox", port, "path=/$token/"))
+            mdns = jm
+        }
     }
 
     /** Brings Channelbox to the front (it may be behind the home screen). */
@@ -78,76 +106,102 @@ class RemoteServer(private val context: Context, private val api: Api) {
     }
 
     private fun handle(socket: Socket) {
-        socket.soTimeout = 20_000
+        socket.soTimeout = 15_000
         val from = socket.inetAddress
         if (!(from.isSiteLocalAddress || from.isLoopbackAddress || from.isLinkLocalAddress)) return
         val input = BufferedInputStream(socket.getInputStream())
-        val requestLine = readLine(input) ?: return
+        val out = socket.getOutputStream()
+        // Keep the connection open for the next request: phones (iPhones most) wait less that way.
+        repeat(200) { if (!handleOne(input, out)) return }
+    }
+
+    /** One request; false when the connection should close. */
+    private fun handleOne(input: InputStream, out: OutputStream): Boolean {
+        val requestLine = readLine(input) ?: return false
         val parts = requestLine.split(' ')
-        if (parts.size < 2) return
+        if (parts.size < 2) return false
         val method = parts[0]
         val target = parts[1]
         val path = target.substringBefore('?')
         val query = parseQuery(target.substringAfter('?', ""))
         var length = 0
+        var close = parts.getOrNull(2) == "HTTP/1.0"
         while (true) {
-            val line = readLine(input) ?: return
+            val line = readLine(input) ?: return false
             if (line.isEmpty()) break
             val i = line.indexOf(':')
-            if (i > 0 && line.substring(0, i).trim().equals("Content-Length", ignoreCase = true)) {
-                length = line.substring(i + 1).trim().toIntOrNull() ?: 0
-            }
+            if (i <= 0) continue
+            val key = line.substring(0, i).trim()
+            val value = line.substring(i + 1).trim()
+            if (key.equals("Content-Length", ignoreCase = true)) length = value.toIntOrNull() ?: 0
+            if (key.equals("Connection", ignoreCase = true)) close = value.equals("close", ignoreCase = true)
         }
-        val out = socket.getOutputStream()
+        // Read the body now (even if unused) so the next request on this connection starts clean.
+        var body: ByteArray? = null
+        if (length > 0) {
+            if (length > MAX_BODY) return false
+            val b = ByteArray(length)
+            var read = 0
+            while (read < length) {
+                val n = input.read(b, read, length - read)
+                if (n < 0) return false
+                read += n
+            }
+            body = b
+        }
         val prefix = "/$token"
         if (path != prefix && !path.startsWith("$prefix/")) {
-            respond(out, "404 Not Found", "text/plain; charset=utf-8", "Open the address shown in Channelbox settings.".toByteArray())
-            return
+            respond(out, "404 Not Found", "text/plain; charset=utf-8", "Open the address shown in Channelbox settings.".toByteArray(), close)
+            return !close
         }
         if (path == prefix) {
             // Always end with "/" so the page's relative links work.
-            out.write("HTTP/1.1 302 Found\r\nLocation: $prefix/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            out.write("HTTP/1.1 302 Found\r\nLocation: $prefix/\r\nContent-Length: 0\r\n\r\n".toByteArray())
             out.flush()
-            return
+            return !close
         }
         val rest = path.removePrefix("$prefix/")
         when {
-            rest == "" || rest == "index.html" -> asset(out, "remote/index.html", "text/html; charset=utf-8")
-            rest == "manifest.json" -> asset(out, "remote/manifest.json", "application/manifest+json")
-            rest == "icon.png" -> asset(out, "remote/icon.png", "image/png")
+            rest == "" || rest == "index.html" -> asset(out, "remote/index.html", "text/html; charset=utf-8", close)
+            rest == "manifest.json" -> asset(out, "remote/manifest.json", "application/manifest+json", close)
+            rest == "icon.png" -> asset(out, "remote/icon.png", "image/png", close)
+            rest.startsWith("photo/") -> {
+                val f = profiles.photoFile(rest.removePrefix("photo/").substringBefore('.'))
+                val bytes = runCatching { f.readBytes() }.getOrNull()
+                if (bytes == null) respond(out, "404 Not Found", "text/plain", ByteArray(0), close)
+                else respond(out, "200 OK", "image/jpeg", bytes, close, cache = true)
+            }
             rest.startsWith("api/") -> {
                 val name = rest.removePrefix("api/")
                 val params = HashMap(query)
-                if (method == "POST" && length in 1..65_536) {
-                    val body = ByteArray(length)
-                    var read = 0
-                    while (read < length) {
-                        val n = input.read(body, read, length - read)
-                        if (n < 0) break
-                        read += n
-                    }
-                    params.putAll(parseQuery(String(body, 0, read)))
-                }
-                val json = runCatching {
-                    if (method == "POST") api.post(name, params) else api.get(name, params)
+                if (method == "POST" && body != null) params.putAll(parseQuery(String(body, Charsets.UTF_8)))
+                val a = api
+                val json = if (a == null) {
+                    // Channelbox's screen is closed: open it; the page asks again in a moment.
+                    bringToFront()
+                    "{\"error\":\"opening\",\"waking\":true}"
+                } else runCatching {
+                    if (method == "POST") a.post(name, params) else a.get(name, params)
                 }.getOrElse { e -> "{\"error\":${quote(e.message ?: e.javaClass.simpleName)}}" }
-                if (json == null) respond(out, "404 Not Found", "application/json", "{\"error\":\"unknown\"}".toByteArray())
-                else respond(out, "200 OK", "application/json; charset=utf-8", json.toByteArray())
+                if (json == null) respond(out, "404 Not Found", "application/json", "{\"error\":\"unknown\"}".toByteArray(), close)
+                else respond(out, "200 OK", "application/json; charset=utf-8", json.toByteArray(), close)
             }
-            else -> respond(out, "404 Not Found", "text/plain", ByteArray(0))
+            else -> respond(out, "404 Not Found", "text/plain", ByteArray(0), close)
         }
+        return !close
     }
 
-    private fun asset(out: OutputStream, name: String, type: String) {
+    private fun asset(out: OutputStream, name: String, type: String, close: Boolean) {
         val bytes = runCatching { context.assets.open(name).use { it.readBytes() } }.getOrNull()
-        if (bytes == null) respond(out, "404 Not Found", "text/plain", ByteArray(0))
-        else respond(out, "200 OK", type, bytes)
+        if (bytes == null) respond(out, "404 Not Found", "text/plain", ByteArray(0), close)
+        else respond(out, "200 OK", type, bytes, close)
     }
 
-    private fun respond(out: OutputStream, status: String, type: String, body: ByteArray) {
+    private fun respond(out: OutputStream, status: String, type: String, body: ByteArray, close: Boolean, cache: Boolean = false) {
         out.write(
             ("HTTP/1.1 $status\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\n" +
-                "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray()
+                (if (cache) "Cache-Control: max-age=86400\r\n" else "Cache-Control: no-store\r\n") +
+                (if (close) "Connection: close\r\n" else "Connection: keep-alive\r\n") + "\r\n").toByteArray()
         )
         out.write(body)
         out.flush()
@@ -175,6 +229,8 @@ class RemoteServer(private val context: Context, private val api: Api) {
     companion object {
         /** Fixed, so the phone's home-screen icon keeps working after a restart. */
         const val PORT = 8765
+        const val HOST = "channelbox"
+        private const val MAX_BODY = 700_000
 
         fun quote(s: String): String = org.json.JSONObject.quote(s)
     }

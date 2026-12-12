@@ -136,6 +136,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.gson) // streaming JSON for Stalker portals (huge guides without filling memory)
     implementation(libs.xz) // .xz compressed TV guides
+    implementation("org.jmdns:jmdns:3.5.9") // phone remote at channelbox.local
 
     testImplementation(libs.junit)
     testImplementation(libs.kxml2)

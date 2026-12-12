@@ -200,10 +200,10 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         }.distinctUntilChanged()
 
     private val posterJob = viewModelScope.launch(Dispatchers.IO) {
-        // Shows whose channel uses a short name, and part numbers allowed after a title.
-        val showAliases = mapOf("طاش" to "طاش ما طاش")
-        val noPoster = setOf("عمر") // the library's "عمر" is another show
-        val anyShowStartingWith = setOf("رامز")
+        // Personal exceptions (short channel names, shows that aren't the same) and part numbers.
+        val showAliases = io.github.axon07.channelbox.data.MyShows.aliases
+        val noPoster = io.github.axon07.channelbox.data.MyShows.noPoster
+        val anyShowStartingWith = io.github.axon07.channelbox.data.MyShows.anyStartingWith
         val partSuffix = Regex("""^(ج|جزء|الجزء)?\d{1,2}$""")
         combine(repo.favoriteOrder, savedRows) { fav, rows -> fav to rows }.collectLatest { (fav, rows) ->
             val byId = rows.associateBy { it.id }
@@ -212,12 +212,11 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
                 for (id in fav) {
                     val ch = byId[id] ?: continue
                     if (io.github.axon07.channelbox.data.KnownLogos.forName(ch.name) != null) continue
-                    // Only channels named after a show: "SHAHID VIP - باب الحارة" → "باب الحارة".
-                    if (!ch.name.contains(" - ")) continue
+                    // Any favourite named after a show ("SHAHID VIP - باب الحارة", "Breaking Bad 24/7").
                     if (showQuery(ch.name) in noPoster) continue
                     val query = showAliases[showQuery(ch.name)] ?: showQuery(ch.name)
                     val want = titleKey(query)
-                    if (want.length < 2) continue
+                    if (want.length < 3) continue
                     val found = runCatching { repo.vod.search(io.github.axon07.channelbox.data.VodKind.SERIES, query, 30) }.getOrNull()
                         .orEmpty().filter { !it.poster.isNullOrBlank() }
                     // The same title, or the same title with a part number ("باب الحارة ج13"); never another show.
@@ -247,9 +246,10 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         try { conn.responseCode in 200..299 && (conn.contentType ?: "image").startsWith("image") } finally { conn.disconnect() }
     }.getOrDefault(false)
 
-    /** "SHAHID VIP - باب الحارة HD" → "باب الحارة" */
-    private fun showQuery(name: String) = name.substringAfterLast(" - ")
-        .replace(Regex("""(?i)\b(hd|fhd|sd|4k|tv)\b"""), " ")
+    /** "SHAHID VIP - باب الحارة HD" → "باب الحارة"; "Netflix: Dark 24/7" → "Dark". */
+    private fun showQuery(name: String) = name
+        .let { n -> listOf(" - ", " | ", ": ").fold(n) { acc, sep -> acc.substringAfterLast(sep) } }
+        .replace(Regex("""(?i)\b(hd|fhd|uhd|sd|4k|tv|24/7|247|vip)\b"""), " ")
         .replace(Regex("""\s+"""), " ").trim()
 
     /** Comparable form of a title: no year, no "| مترجم", no punctuation, Arabic letters unified. */
@@ -1340,11 +1340,42 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
             emptyList()
         }
 
-    /** Where to resume [item], or null to start from the beginning. */
-    suspend fun vodResumeAt(item: VodEntity): Long? {
-        val p = repo.vod.progress(item.id) ?: return null
-        return p.position.takeIf { it > 60_000 && (p.duration <= 0 || it < p.duration * 0.95) }
+    /** Where to resume [item] (for a phone [profile], or the TV's own history), or null to start from the beginning. */
+    suspend fun vodResumeAt(item: VodEntity, profile: String? = null): Long? {
+        val (pos, dur) = if (profile != null && profile != io.github.axon07.channelbox.system.ProfileStore.TV) {
+            val p = profiles.progress(profile, item.id) ?: return null
+            p.position to p.duration
+        } else {
+            val p = repo.vod.progress(item.id) ?: return null
+            p.position to p.duration
+        }
+        return pos.takeIf { it > 60_000 && (dur <= 0 || it < dur * 0.95) }
     }
+
+    // ---- Next episode ---------------------------------------------------------------------------
+
+    /** The episode about to start by itself (shown on the phone); null when none is coming. */
+    @Volatile var nextUp: VodEntity? = null
+    /** From the phone: start the next episode now / don't start it. */
+    @Volatile var nextNow = false
+    @Volatile var nextCancel = false
+
+    /** The episode after the one playing (with its show), or null for a movie or the last episode. */
+    suspend fun nextEpisode(): Pair<VodEntity, VodEntity>? {
+        val (item, showId) = playingVod ?: return null
+        val show = showId?.let { repo.vod.byId(it) } ?: return null
+        val eps = episodes(show).sortedWith(compareBy({ it.season }, { it.episode }))
+        val i = eps.indexOfFirst { it.id == item.id }
+        return eps.getOrNull(i + 1)?.takeIf { i >= 0 }?.let { it to show }
+    }
+
+    /** Set by the phone remote just before it starts something: who is watching. */
+    @Volatile var pendingProfile: String? = null
+
+    /** Phone profile of the movie or show playing now; null = the TV's own history. */
+    @Volatile var vodProfile: String? = null
+        private set
+    private var profileShow: String? = null
 
     private var playingVod: Pair<VodEntity, String?>? = null
 
@@ -1355,6 +1386,15 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     fun playVod(item: VodEntity, startAt: Long, showId: String? = null) {
         endShift()
         val url = item.url ?: return
+        val requested = pendingProfile
+        pendingProfile = null
+        vodProfile = when {
+            requested != null -> requested.takeIf { it != io.github.axon07.channelbox.system.ProfileStore.TV }
+            // The next episode of the same show keeps going for the same person.
+            vodProfile != null && showId != null && showId == profileShow -> vodProfile
+            else -> null
+        }
+        profileShow = showId ?: item.id
         playingVod = item to showId
         player.playOnDemand(StreamSpec(url, StreamSpecs.decodeHeaders(item.headers), null, null), startAt)
     }
@@ -1365,6 +1405,16 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         val exo = player.exo
         val pos = exo.currentPosition
         val dur = exo.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0 } ?: 0L
+        val prof = vodProfile
+        if (prof != null) {
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { profiles.saveProgress(prof, item.id, showId, pos, dur) }
+            return
+        }
+        if (dur > 0 && pos >= dur * 0.95) {
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                profiles.markWatched(io.github.axon07.channelbox.system.ProfileStore.TV, item.id)
+            }
+        }
         viewModelScope.launch {
             when {
                 dur > 0 && pos >= dur * 0.95 -> repo.clearProgress(item.id)
@@ -1963,7 +2013,7 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     fun onBackground() = player.stop()
 
     override fun onCleared() {
-        remote.stop()
+        if (remote.api === remoteApi) remote.api = null
         player.release()
     }
 
@@ -1974,9 +2024,10 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     /** Play / tune / key presses sent from the phone page; collected by the TV screen. */
     val remoteCommands: Flow<RemoteCommand> = remoteQueue.receiveAsFlow()
 
-    val remote = io.github.axon07.channelbox.system.RemoteServer(
-        app, RemoteApi(this, repo) { cmd -> remoteQueue.trySend(cmd) },
-    ).also { it.start() }
+    /** Viewer profiles (phone remote). */
+    val profiles = c.profiles
+    private val remoteApi = RemoteApi(this, repo, profiles) { cmd -> remoteQueue.trySend(cmd) }
+    val remote = c.remote.also { it.api = remoteApi }
 
     /** Adds the free guides for the Lebanese, MBC and Nat Geo channels once (removable in Settings). */
     private val guideSeed = viewModelScope.launch {

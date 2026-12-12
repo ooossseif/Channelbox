@@ -96,3 +96,13 @@ object KnownGuides {
     /** Extra guide names to try for this channel. */
     fun extraNames(channelName: String): List<String> = KnownLogos.key(channelName)?.let { aliases[it] }.orEmpty()
 }
+
+/**
+ * Personal exceptions for show pictures on channels named after a show: short channel names, a
+ * channel whose show in the library is a different one, and a presenter's channel (any of his shows).
+ */
+object MyShows {
+    val aliases: Map<String, String> = mapOf("طاش" to "طاش ما طاش")
+    val noPoster: Set<String> = setOf("عمر")
+    val anyStartingWith: Set<String> = setOf("رامز")
+}

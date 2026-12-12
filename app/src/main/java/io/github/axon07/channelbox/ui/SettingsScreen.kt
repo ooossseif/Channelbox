@@ -401,8 +401,9 @@ private fun PlaylistSettings(
     val remoteAddress = vm.remote.address
     SettingCard(
         title = "Phone remote",
-        description = (remoteAddress ?: "Connect the box to Wi-Fi first") +
-            " – open it on your phone (same Wi-Fi) to send shows, movies and channels to the TV. Press OK for a QR code",
+        description = (remoteAddress ?: tr("Connect the box to Wi-Fi first")) +
+            (vm.remote.nameAddress?.let { "  ·  $it" } ?: "") + "\n" +
+            tr("Open it on your phone (same Wi-Fi) to send shows, movies and channels to the TV. Press OK for a QR code"),
         onClick = { showRemoteQr = !showRemoteQr },
     )
     if (showRemoteQr && remoteAddress != null) {

@@ -42,3 +42,7 @@
 # OkHttp optional platforms.
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
+
+# Phone remote name (channelbox.local): JmDNS logs through slf4j, which has no binding on Android.
+-dontwarn org.slf4j.**
+-keep class javax.jmdns.** { *; }

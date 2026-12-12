@@ -700,6 +700,8 @@ private fun TvAppContent(vm: TvViewModel, settings: AppSettings) {
                         "rew" -> if (mode == Mode.PLAYBACK) seekBy(-30_000L)
                         "fwd" -> if (mode == Mode.PLAYBACK) seekBy(30_000L)
                         "stop" -> if (mode == Mode.PLAYBACK) leavePlayback()
+                        "next_now" -> { vm.nextNow = true }
+                        "next_cancel" -> { vm.nextCancel = true }
                         "up" -> if (mode != Mode.PLAYBACK) vm.zap(1)
                         "down" -> if (mode != Mode.PLAYBACK) vm.zap(-1)
                         else -> if (cmd.key.startsWith("seek:") && mode == Mode.PLAYBACK) {
@@ -1126,6 +1128,26 @@ private fun TvAppContent(vm: TvViewModel, settings: AppSettings) {
         val t = toast ?: return@LaunchedEffect
         delay(3_000)
         vm.clearToast(t.id)
+    }
+    // An episode ended: the next one starts by itself after 10 seconds (the phone can start or stop it).
+    LaunchedEffect(pbEnded) {
+        if (!pbEnded || mode != Mode.PLAYBACK || playbackReturn != Mode.VOD) return@LaunchedEffect
+        vm.saveVodProgress()
+        val next = vm.nextEpisode() ?: return@LaunchedEffect
+        vm.nextNow = false
+        vm.nextCancel = false
+        vm.nextUp = next.first
+        vm.showToast("Next episode in 10 seconds")
+        try {
+            for (i in 0 until 20) {
+                if (vm.nextNow) break
+                delay(500)
+                if (vm.nextCancel || !pbEnded || mode != Mode.PLAYBACK) return@LaunchedEffect
+            }
+        } finally {
+            vm.nextUp = null
+        }
+        startVod(next.first, next.second, 0L)
     }
     // Recording playback: poll the position for the progress bar, hide the controls when idle.
     LaunchedEffect(mode) {

@@ -104,7 +104,15 @@ class AppContainer(context: Context, val settings: SettingsStore, val startupNet
     val storage = RecordingStorage(context, http, settings)
     val recorder = Recorder(context, database, http, storage)
     val updater = Updater(context, http)
-    val backup = io.github.axon07.channelbox.data.Backup(context, database, settings)
+    /** Viewer profiles for the phone remote. */
+    val profiles = io.github.axon07.channelbox.system.ProfileStore(context)
+    val backup = io.github.axon07.channelbox.data.Backup(context, database, settings, profiles)
+
+    /**
+     * The phone remote's web server. It runs as long as the app does; the screen attaches the full
+     * remote while it's open, and otherwise a request just brings Channelbox to the front.
+     */
+    val remote = io.github.axon07.channelbox.system.RemoteServer(context.applicationContext, profiles).also { it.start() }
 }
 
 val Context.container: AppContainer get() = (applicationContext as App).container

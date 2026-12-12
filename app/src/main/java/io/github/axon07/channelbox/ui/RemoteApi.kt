@@ -4,8 +4,10 @@ import io.github.axon07.channelbox.data.ChannelEntity
 import io.github.axon07.channelbox.data.TvRepository
 import io.github.axon07.channelbox.data.VodEntity
 import io.github.axon07.channelbox.data.VodKind
+import io.github.axon07.channelbox.system.ProfileStore
 import io.github.axon07.channelbox.system.RemoteServer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -20,21 +22,30 @@ sealed class RemoteCommand {
 }
 
 /**
- * The phone remote's data: Continue watching, shows, movies, episodes and favourite channels,
- * and the "play this on the TV" commands. Runs on the web server's threads.
+ * The phone remote's data: profiles ("Who's watching?"), Continue watching, shows, movies, episodes,
+ * channels with what's on now, favourites, and the "play this on the TV" commands. Every request
+ * carries the viewer's profile ("p"); the TV's own history is the profile [ProfileStore.TV].
+ * Runs on the web server's threads.
  */
 class RemoteApi(
     private val vm: TvViewModel,
     private val repo: TvRepository,
+    private val profiles: ProfileStore,
     private val send: (RemoteCommand) -> Unit,
 ) : RemoteServer.Api {
 
     /** Episodes fetched for the page (Xtream episodes aren't stored), so a tap can play them. */
     private val episodeCache = ConcurrentHashMap<String, Pair<VodEntity, VodEntity>>()
 
+    /** The viewer: a known profile, else the TV's own history. */
+    private fun profileOf(params: Map<String, String>): String =
+        params["p"]?.takeIf { it != ProfileStore.TV && profiles.get(it) != null } ?: ProfileStore.TV
+
     override fun get(name: String, params: Map<String, String>): String? = runBlocking(Dispatchers.IO) {
+        val p = profileOf(params)
         when (name) {
-            "continue" -> continueWatching().toString()
+            "profiles" -> profilesJson().toString()
+            "continue" -> continueWatching(p).toString()
             "categories" -> {
                 val kind = if (params["kind"] == "movie") VodKind.MOVIE else VodKind.SERIES
                 JSONArray().apply {
@@ -53,90 +64,45 @@ class RemoteApi(
                 }
                 JSONArray().apply { items.forEach { put(item(it)) } }.toString()
             }
-            "episodes" -> {
-                val show = params["id"]?.let { repo.vod.byId(it) } ?: return@runBlocking "{}"
-                val eps = vm.episodes(show)
-                val progress = vm.vodProgress.value
-                val last = repo.vod.latestForShow(show.id)
-                val list = JSONArray()
-                eps.forEach { ep ->
-                    episodeCache[ep.id] = ep to show
-                    val p = progress[ep.id]
-                    val pct = if (p != null && p.duration > 0) (p.position * 100 / p.duration).toInt() else 0
-                    list.put(
-                        item(ep)
-                            .put("season", ep.season).put("episode", ep.episode)
-                            .put("pct", pct)
-                            .put("position", p?.position ?: 0L)
-                            .put("duration", p?.duration ?: 0L)
-                    )
-                }
-                val resume = last?.let { l -> eps.firstOrNull { it.id == l.id } }?.let { ep ->
-                    JSONObject().put("id", ep.id).put("season", ep.season).put("episode", ep.episode)
-                        .put("position", last.position).put("duration", last.duration)
-                }
-                JSONObject()
-                    .put("show", item(show))
-                    .put("seasons", JSONArray(eps.map { it.season }.distinct().sorted()))
-                    .put("resume", resume ?: JSONObject.NULL)
-                    .put("episodes", list)
-                    .toString()
-            }
+            "episodes" -> episodesJson(params["id"], p)
             "channels" -> {
                 val all = vm.allChannels.value
                 val byId = all.associateBy { it.id }
                 val favs = vm.favoriteOrder.value.mapNotNull { byId[it] }
-                val list = if (params["all"] == "1" || favs.isEmpty()) all.take(2000) else favs
-                val now = vm.current.value?.id
-                JSONArray().apply {
-                    list.forEach { c ->
-                        put(
-                            JSONObject().put("id", c.id).put("name", c.name).put("number", c.number)
-                                .put("group", c.groupTitle).put("logo", c.logoUrl ?: "").put("now", c.id == now)
-                        )
-                    }
-                }.toString()
+                val list = if (params["all"] == "1" || favs.isEmpty()) all.take(3000) else favs
+                channelsJson(list, withGuide = params["all"] != "1", favIds = favs.mapTo(HashSet()) { it.id }).toString()
             }
-            "now" -> {
-                val vod = vm.nowPlayingVod
-                val showTitle = vod?.second?.let { repo.vod.byId(it)?.title }
-                withContext(Dispatchers.Main) {
-                    val exo = vm.player.exo
-                    val o = JSONObject()
-                        .put("playing", exo.isPlaying)
-                        .put("buffering", exo.playbackState == androidx.media3.common.Player.STATE_BUFFERING)
-                        .put("position", exo.currentPosition.coerceAtLeast(0L))
-                        .put("duration", exo.duration.takeIf { it > 0 } ?: 0L)
-                    if (vod != null) {
-                        val (item, _) = vod
-                        val ep = if (showTitle != null && item.season > 0) "م${item.season} · ح${item.episode}" else ""
-                        o.put("type", "vod").put("id", item.id)
-                            .put("title", showTitle ?: item.title)
-                            .put("subtitle", if (showTitle != null) listOf(ep, item.title).filter { it.isNotBlank() }.joinToString(" · ") else "")
-                            .put("poster", item.poster ?: "")
-                    } else {
-                        o.put("type", "live").put("title", vm.current.value?.name ?: "").put("subtitle", "")
-                            .put("id", vm.current.value?.id ?: "")
-                    }
-                    o.toString()
-                }
+            "recent" -> {
+                val byId = vm.allChannels.value.associateBy { it.id }
+                channelsJson(profiles.recent(p).mapNotNull { byId[it] }, withGuide = false, favIds = emptySet()).toString()
             }
+            "now" -> nowJson()
             else -> null
         }
     }
 
     override fun post(name: String, params: Map<String, String>): String? = runBlocking(Dispatchers.IO) {
+        val p = profileOf(params)
         when (name) {
+            "i18n" -> {
+                val keys = runCatching { JSONArray(params["keys"].orEmpty()) }.getOrDefault(JSONArray())
+                val t = JSONObject()
+                for (i in 0 until keys.length()) keys.optString(i).takeIf { it.isNotEmpty() }?.let { t.put(it, tr(it)) }
+                val lang = I18n.language
+                JSONObject().put("lang", lang).put("rtl", lang in setOf("ar", "fa", "ur")).put("t", t).toString()
+            }
             "play" -> {
                 val id = params["id"] ?: return@runBlocking error("no id")
                 when (params["type"]) {
                     "channel" -> {
                         val ch = vm.allChannels.value.firstOrNull { it.id == id } ?: return@runBlocking error("channel not found")
+                        profiles.addRecent(p, ch.id)
                         send(RemoteCommand.Tune(ch))
                     }
                     "episode" -> {
                         val (ep, show) = episodeCache[id] ?: return@runBlocking error("open the show again")
-                        send(RemoteCommand.PlayVod(ep, show, vm.vodResumeAt(ep) ?: 0L))
+                        vm.pendingProfile = p
+                        send(RemoteCommand.PlayVod(ep, show, vm.vodResumeAt(ep, p) ?: 0L))
                     }
                     else -> {
                         val item = repo.vod.byId(id) ?: return@runBlocking error("not found")
@@ -144,12 +110,15 @@ class RemoteApi(
                             // A show: carry on with the episode watched last, else start at the first.
                             val eps = vm.episodes(item)
                             eps.forEach { episodeCache[it.id] = it to item }
-                            val last = repo.vod.latestForShow(item.id)
-                            val ep = eps.firstOrNull { it.id == last?.id } ?: eps.firstOrNull()
+                            val lastId = if (p == ProfileStore.TV) repo.vod.latestForShow(item.id)?.id
+                            else profiles.latestForShow(p, item.id)?.id
+                            val ep = eps.firstOrNull { it.id == lastId } ?: eps.firstOrNull()
                                 ?: return@runBlocking error("no episodes")
-                            send(RemoteCommand.PlayVod(ep, item, vm.vodResumeAt(ep) ?: 0L))
+                            vm.pendingProfile = p
+                            send(RemoteCommand.PlayVod(ep, item, vm.vodResumeAt(ep, p) ?: 0L))
                         } else {
-                            send(RemoteCommand.PlayVod(item, null, vm.vodResumeAt(item) ?: 0L))
+                            vm.pendingProfile = p
+                            send(RemoteCommand.PlayVod(item, null, vm.vodResumeAt(item, p) ?: 0L))
                         }
                     }
                 }
@@ -160,25 +129,171 @@ class RemoteApi(
                 send(RemoteCommand.Key(params["k"].orEmpty()))
                 "{\"ok\":true}"
             }
+            // ---- Profiles ----
+            "profile_save" -> {
+                val saved = profiles.save(params["id"]?.takeIf { it.isNotEmpty() }, params["name"].orEmpty(), params["color"].orEmpty())
+                    ?: return@runBlocking error(if (profiles.list().size >= ProfileStore.MAX) "max" else "name")
+                profileJson(saved).toString()
+            }
+            "profile_photo" -> {
+                val id = params["id"].orEmpty()
+                val bytes = runCatching { android.util.Base64.decode(params["data"].orEmpty(), android.util.Base64.DEFAULT) }.getOrNull()
+                if (bytes != null && profiles.setPhoto(id, bytes)) "{\"ok\":true}" else error("photo")
+            }
+            "profile_photo_remove" -> { profiles.removePhoto(params["id"].orEmpty()); "{\"ok\":true}" }
+            "profile_delete" -> { profiles.delete(params["id"].orEmpty()); "{\"ok\":true}" }
+            // ---- Favourites ----
+            "fav_add" -> { repo.setFavorite(params["id"] ?: return@runBlocking error("no id"), true); "{\"ok\":true}" }
+            "fav_remove" -> { repo.setFavorite(params["id"] ?: return@runBlocking error("no id"), false); "{\"ok\":true}" }
+            "fav_order" -> {
+                val ids = runCatching { JSONArray(params["ids"].orEmpty()) }.getOrNull() ?: return@runBlocking error("ids")
+                repo.setFavoriteOrder((0 until ids.length()).map { ids.getString(it) })
+                "{\"ok\":true}"
+            }
             else -> null
         }
     }
 
-    private suspend fun continueWatching(): JSONArray {
-        val progress = vm.vodProgress.value
+    // ---- Profiles -------------------------------------------------------------------------------
+
+    private fun profileJson(pr: ProfileStore.Profile) = JSONObject()
+        .put("id", pr.id).put("name", pr.name).put("color", pr.color)
+        .put("photo", if (pr.photo) "photo/${pr.id}.jpg?v=${pr.photoTime}" else "")
+
+    private fun profilesJson() = JSONObject()
+        .put("max", ProfileStore.MAX)
+        .put("profiles", JSONArray().apply {
+            profiles.list().forEach { put(profileJson(it)) }
+            put(JSONObject().put("id", ProfileStore.TV).put("name", tr("TV")).put("color", "#2a2e3a").put("photo", "").put("tv", true))
+        })
+
+    // ---- Continue watching and episodes ---------------------------------------------------------
+
+    private suspend fun continueWatching(p: String): JSONArray {
         val out = JSONArray()
-        val items = (repo.vod.continueWatching(VodKind.SERIES) + repo.vod.continueWatching(VodKind.MOVIE))
-        val rows = items.map { item ->
-            val p = if (item.kind == VodKind.SERIES) repo.vod.latestForShow(item.id) else progress[item.id]
-            item to p
-        }.sortedByDescending { it.second?.updated ?: 0L }
-        rows.forEach { (item, p) ->
-            out.put(
-                item(item).put("pct", if (p != null && p.duration > 0) (p.position * 100 / p.duration).toInt() else 0)
-            )
+        if (p == ProfileStore.TV) {
+            val progress = vm.vodProgress.value
+            val items = repo.vod.continueWatching(VodKind.SERIES) + repo.vod.continueWatching(VodKind.MOVIE)
+            items.map { item ->
+                item to (if (item.kind == VodKind.SERIES) repo.vod.latestForShow(item.id) else progress[item.id])
+            }.sortedByDescending { it.second?.updated ?: 0L }.forEach { (item, pr) ->
+                out.put(item(item).put("pct", pct(pr?.position, pr?.duration)))
+            }
+            return out
+        }
+        // A profile: newest first, one entry per show.
+        val seen = HashSet<String>()
+        profiles.allProgress(p).sortedByDescending { it.updated }.forEach { pr ->
+            val key = pr.showId ?: pr.id
+            if (!seen.add(key) || seen.size > 50) return@forEach
+            val v = repo.vod.byId(key) ?: return@forEach
+            out.put(item(v).put("pct", pct(pr.position, pr.duration)))
         }
         return out
     }
+
+    private suspend fun episodesJson(showId: String?, p: String): String {
+        val show = showId?.let { repo.vod.byId(it) } ?: return "{}"
+        val eps = vm.episodes(show)
+        val tvProgress = vm.vodProgress.value
+        val watched = profiles.watched(p)
+        fun progressOf(id: String): Pair<Long, Long>? =
+            if (p == ProfileStore.TV) tvProgress[id]?.let { it.position to it.duration }
+            else profiles.progress(p, id)?.let { it.position to it.duration }
+        val list = JSONArray()
+        eps.forEach { ep ->
+            episodeCache[ep.id] = ep to show
+            val pr = progressOf(ep.id)
+            list.put(
+                item(ep)
+                    .put("season", ep.season).put("episode", ep.episode)
+                    .put("pct", pct(pr?.first, pr?.second))
+                    .put("position", pr?.first ?: 0L)
+                    .put("duration", pr?.second ?: 0L)
+                    .put("watched", ep.id in watched)
+            )
+        }
+        val lastId = if (p == ProfileStore.TV) repo.vod.latestForShow(show.id)?.id else profiles.latestForShow(p, show.id)?.id
+        val resume = eps.firstOrNull { it.id == lastId }?.let { ep ->
+            val pr = progressOf(ep.id)
+            JSONObject().put("id", ep.id).put("season", ep.season).put("episode", ep.episode)
+                .put("position", pr?.first ?: 0L).put("duration", pr?.second ?: 0L)
+        }
+        return JSONObject()
+            .put("show", item(show))
+            .put("seasons", JSONArray(eps.map { it.season }.distinct().sorted()))
+            .put("resume", resume ?: JSONObject.NULL)
+            .put("episodes", list)
+            .toString()
+    }
+
+    // ---- Channels -------------------------------------------------------------------------------
+
+    private suspend fun channelsJson(list: List<ChannelEntity>, withGuide: Boolean, favIds: Set<String>): JSONArray {
+        val now = vm.current.value?.id
+        val nowMs = System.currentTimeMillis()
+        // What's on now and next, for channels with a TV guide.
+        val guide = HashMap<String, MutableList<io.github.axon07.channelbox.data.ProgramEntity>>()
+        if (withGuide && list.any { !it.epgId.isNullOrBlank() }) {
+            val wanted = list.mapNotNull { it.epgId?.lowercase() }.toHashSet()
+            runCatching { repo.programs(nowMs, nowMs + 6 * 3_600_000L).first() }.getOrNull()?.forEach { pr ->
+                val k = pr.epgId.lowercase()
+                if (k in wanted) guide.getOrPut(k) { ArrayList() } += pr
+            }
+        }
+        return JSONArray().apply {
+            list.forEach { c ->
+                val o = JSONObject().put("id", c.id).put("name", c.name).put("number", c.number)
+                    .put("group", c.groupTitle).put("logo", c.logoUrl ?: "").put("now", c.id == now)
+                    .put("fav", c.id in favIds)
+                val progs = c.epgId?.lowercase()?.let { guide[it] }?.sortedBy { it.start }
+                val cur = progs?.firstOrNull { it.start <= nowMs && it.stop > nowMs }
+                if (cur != null) {
+                    o.put("on", JSONObject().put("title", cur.title).put("start", cur.start).put("stop", cur.stop))
+                    progs.firstOrNull { it.start >= cur.stop }?.let { nx ->
+                        o.put("next", JSONObject().put("title", nx.title).put("start", nx.start))
+                    }
+                }
+                put(o)
+            }
+        }
+    }
+
+    // ---- Now playing ----------------------------------------------------------------------------
+
+    private suspend fun nowJson(): String {
+        val vod = vm.nowPlayingVod
+        val show = vod?.second?.let { repo.vod.byId(it) }
+        val next = vm.nextUp
+        return withContext(Dispatchers.Main) {
+            val exo = vm.player.exo
+            val o = JSONObject()
+                .put("playing", exo.isPlaying)
+                .put("buffering", exo.playbackState == androidx.media3.common.Player.STATE_BUFFERING)
+                .put("ended", exo.playbackState == androidx.media3.common.Player.STATE_ENDED)
+                .put("position", exo.currentPosition.coerceAtLeast(0L))
+                .put("duration", exo.duration.takeIf { it > 0 } ?: 0L)
+            if (vod != null) {
+                val (item, _) = vod
+                o.put("type", "vod").put("id", item.id)
+                    .put("title", show?.title ?: item.title)
+                    .put("season", if (show != null) item.season else 0)
+                    .put("episode", if (show != null) item.episode else 0)
+                    .put("subtitle", if (show != null) item.title else "")
+                    .put("poster", item.poster ?: show?.poster ?: "")
+                if (next != null) o.put("next", JSONObject().put("season", next.season).put("episode", next.episode))
+            } else {
+                o.put("type", "live").put("title", vm.current.value?.name ?: "").put("subtitle", "")
+                    .put("id", vm.current.value?.id ?: "")
+            }
+            o.toString()
+        }
+    }
+
+    // ---- Helpers --------------------------------------------------------------------------------
+
+    private fun pct(position: Long?, duration: Long?): Int =
+        if (position != null && duration != null && duration > 0) (position * 100 / duration).toInt() else 0
 
     private fun item(v: VodEntity): JSONObject = JSONObject()
         .put("id", v.id)
