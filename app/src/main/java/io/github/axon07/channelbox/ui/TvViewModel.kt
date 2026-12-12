@@ -203,6 +203,7 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         // Shows whose channel uses a short name, and part numbers allowed after a title.
         val showAliases = mapOf("طاش" to "طاش ما طاش")
         val noPoster = setOf("عمر") // the library's "عمر" is another show
+        val anyShowStartingWith = setOf("رامز")
         val partSuffix = Regex("""^(ج|جزء|الجزء)?\d{1,2}$""")
         combine(repo.favoriteOrder, savedRows) { fav, rows -> fav to rows }.collectLatest { (fav, rows) ->
             val byId = rows.associateBy { it.id }
@@ -220,8 +221,13 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
                     val found = runCatching { repo.vod.search(io.github.axon07.channelbox.data.VodKind.SERIES, query, 30) }.getOrNull()
                         .orEmpty().filter { !it.poster.isNullOrBlank() }
                     // The same title, or the same title with a part number ("باب الحارة ج13"); never another show.
-                    val hit = found.firstOrNull { titleKey(it.title) == want }
-                        ?: found.firstOrNull { val k = titleKey(it.title); k.startsWith(want) && partSuffix.matches(k.removePrefix(want)) }
+                    // For a channel of one presenter's shows ("رامز"), any of them, newest first.
+                    val anyStarting = query in anyShowStartingWith
+                    val candidates = found.filter { val k = titleKey(it.title); k == want } +
+                        found.filter { val k = titleKey(it.title); k != want && k.startsWith(want) &&
+                            (anyStarting || partSuffix.matches(k.removePrefix(want))) }
+                    // Skip pictures that don't open (the provider has some broken links).
+                    val hit = candidates.take(4).firstOrNull { pictureOpens(it.poster!!) }
                     if (hit != null) out[id] = hit.poster!!
                 }
                 posterLogos.value = out
@@ -230,6 +236,16 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    /** True when the picture link answers (checked once per start, a few links at most). */
+    private fun pictureOpens(url: String): Boolean = runCatching {
+        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.setRequestProperty("Range", "bytes=0-0")
+        conn.connectTimeout = 4000
+        conn.readTimeout = 4000
+        try { conn.responseCode in 200..299 && (conn.contentType ?: "image").startsWith("image") } finally { conn.disconnect() }
+    }.getOrDefault(false)
 
     /** "SHAHID VIP - باب الحارة HD" → "باب الحارة" */
     private fun showQuery(name: String) = name.substringAfterLast(" - ")
