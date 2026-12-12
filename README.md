@@ -1,3 +1,5 @@
+> **Modified version (12 December 2026):** this fork adds a phone remote: an iPhone/Android web page, served by the box on the home Wi‑Fi, that shows Continue watching, shows, movies and favourite channels and plays them on the TV. Based on [Axon07/Channelbox](https://github.com/Axon07/Channelbox), licensed under GPL-3.0.
+
 <div align="center">
 
 <img src="docs/header.png" alt="Channelbox" width="760">
