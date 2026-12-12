@@ -1397,6 +1397,29 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         profileShow = showId ?: item.id
         playingVod = item to showId
         player.playOnDemand(StreamSpec(url, StreamSpecs.decodeHeaders(item.headers), null, null), startAt)
+        // An episode keeps its show in "Continue watching" from the first second.
+        if (showId != null) markStarted(item, showId)
+        // Save how far you got every 30 seconds, not only when you stop (power cuts, the box sleeping).
+        progressJob?.cancel()
+        progressJob = viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(30_000)
+                if (playingVod?.first?.id != item.id) break
+                if (player.exo.isPlaying) saveVodProgress()
+            }
+        }
+    }
+
+    private var progressJob: kotlinx.coroutines.Job? = null
+
+    /** A resume point at the start of [item] (an episode of [showId]) for whoever is watching. */
+    fun markStarted(item: VodEntity, showId: String) {
+        val prof = vodProfile
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            if (prof != null) profiles.markStarted(prof, item.id, showId)
+            else if (repo.vod.progress(item.id) == null)
+                repo.saveProgress(VodProgressEntity(item.id, 0L, 0L, System.currentTimeMillis(), showId))
+        }
     }
 
     /** Remembers how far into the current movie/episode you got (cleared once it's nearly finished). */
@@ -1425,6 +1448,7 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopVod() {
         saveVodProgress()
+        progressJob?.cancel()
         playingVod = null
     }
 

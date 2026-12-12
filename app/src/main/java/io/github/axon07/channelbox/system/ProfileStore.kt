@@ -112,6 +112,19 @@ class ProfileStore(context: Context) {
         }
     }
 
+    /**
+     * Keeps a show in "Continue watching" when its next episode starts (or is about to): a resume
+     * point at the very start, unless the episode already has one.
+     */
+    fun markStarted(profile: String, itemId: String, showId: String?) = synchronized(lock) {
+        val map = progress.getOrPut(profile) { HashMap() }
+        if (itemId !in map) {
+            map[itemId] = Progress(itemId, showId, 0L, 0L, System.currentTimeMillis())
+            trim(profile)
+            write()
+        }
+    }
+
     /** Marks an item watched for a profile (the TV profile's own history doesn't keep this). */
     fun markWatched(profile: String, itemId: String) = synchronized(lock) {
         if (watched.getOrPut(profile) { LinkedHashSet() }.add(itemId)) { trim(profile); write() }

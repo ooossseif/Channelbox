@@ -65,12 +65,35 @@ class RemoteApi(
                 JSONArray().apply { items.forEach { put(item(it)) } }.toString()
             }
             "episodes" -> episodesJson(params["id"], p)
+            "groups" -> JSONArray().apply {
+                vm.allChannels.value.groupingBy { it.groupTitle }.eachCount()
+                    .forEach { (g, n) -> put(JSONObject().put("name", g).put("count", n)) }
+            }.toString()
             "channels" -> {
                 val all = vm.allChannels.value
-                val byId = all.associateBy { it.id }
-                val favs = vm.favoriteOrder.value.mapNotNull { byId[it] }
-                val list = if (params["all"] == "1" || favs.isEmpty()) all.take(3000) else favs
-                channelsJson(list, withGuide = params["all"] != "1", favIds = favs.mapTo(HashSet()) { it.id }).toString()
+                val favIds = vm.favoriteOrder.value.toHashSet()
+                if (params["all"] == "1" || favIds.isEmpty()) {
+                    // Every channel, a page at a time: one group, or a search across all of them.
+                    val q = params["q"].orEmpty().trim()
+                    val group = params["group"].orEmpty()
+                    val found = when {
+                        q.isNotEmpty() -> all.filter { it.name.contains(q, ignoreCase = true) }
+                        group.isNotEmpty() -> all.filter { it.groupTitle == group }
+                        else -> all
+                    }
+                    val offset = (params["offset"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
+                    val limit = (params["limit"]?.toIntOrNull() ?: 100).coerceIn(1, 300)
+                    val page = found.drop(offset).take(limit)
+                    JSONObject()
+                        .put("items", channelsJson(page, withGuide = false, favIds = favIds))
+                        .put("total", found.size)
+                        .put("more", offset + page.size < found.size)
+                        .toString()
+                } else {
+                    val byId = all.associateBy { it.id }
+                    val favs = vm.favoriteOrder.value.mapNotNull { byId[it] }
+                    channelsJson(favs, withGuide = true, favIds = favIds).toString()
+                }
             }
             "recent" -> {
                 val byId = vm.allChannels.value.associateBy { it.id }
@@ -236,7 +259,7 @@ class RemoteApi(
         val guide = HashMap<String, MutableList<io.github.axon07.channelbox.data.ProgramEntity>>()
         if (withGuide && list.any { !it.epgId.isNullOrBlank() }) {
             val wanted = list.mapNotNull { it.epgId?.lowercase() }.toHashSet()
-            runCatching { repo.programs(nowMs, nowMs + 6 * 3_600_000L).first() }.getOrNull()?.forEach { pr ->
+            guideWindow(nowMs).forEach { pr ->
                 val k = pr.epgId.lowercase()
                 if (k in wanted) guide.getOrPut(k) { ArrayList() } += pr
             }
@@ -257,6 +280,16 @@ class RemoteApi(
                 put(o)
             }
         }
+    }
+
+    /** The next 6 hours of the TV guide, read once a minute at most (the phone asks often). */
+    @Volatile private var guideCache: Pair<Long, List<io.github.axon07.channelbox.data.ProgramEntity>>? = null
+
+    private suspend fun guideWindow(nowMs: Long): List<io.github.axon07.channelbox.data.ProgramEntity> {
+        guideCache?.let { (at, list) -> if (nowMs - at < 60_000) return list }
+        val list = runCatching { repo.programs(nowMs - 60_000, nowMs + 6 * 3_600_000L).first() }.getOrDefault(emptyList())
+        guideCache = nowMs to list
+        return list
     }
 
     // ---- Now playing ----------------------------------------------------------------------------

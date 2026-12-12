@@ -1134,6 +1134,8 @@ private fun TvAppContent(vm: TvViewModel, settings: AppSettings) {
         if (!pbEnded || mode != Mode.PLAYBACK || playbackReturn != Mode.VOD) return@LaunchedEffect
         vm.saveVodProgress()
         val next = vm.nextEpisode() ?: return@LaunchedEffect
+        // The show stays in "Continue watching" even if the next episode is cancelled.
+        vm.markStarted(next.first, next.second.id)
         vm.nextNow = false
         vm.nextCancel = false
         vm.nextUp = next.first

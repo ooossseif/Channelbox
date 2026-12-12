@@ -559,5 +559,9 @@
  "Next episode in 10 seconds": "الحلقة الجاية بعد ١٠ ثواني",
  "Retrying… ({})": "عم يعيد المحاولة… ({})",
  "Connect the box to Wi-Fi first": "وصّل البوكس عالواي فاي أول",
- "Open it on your phone (same Wi-Fi) to send shows, movies and channels to the TV. Press OK for a QR code": "افتحو عالجوال (نفس الواي فاي) لتبعت مسلسلات وأفلام وقنوات عالتلفزيون. اكبس OK للـ QR"
+ "Open it on your phone (same Wi-Fi) to send shows, movies and channels to the TV. Press OK for a QR code": "افتحو عالجوال (نفس الواي فاي) لتبعت مسلسلات وأفلام وقنوات عالتلفزيون. اكبس OK للـ QR",
+ "This photo can't be opened. Choose another one or a screenshot of it.": "هالصورة ما بتنفتح. اختار غيرها أو خود سكرين شوت منها.",
+ "All groups": "كل الأقسام",
+ "Play episode {}": "شغّل الحلقة {}",
+ "Play S{} · Episode {}": "شغّل م{} · الحلقة {}"
 }
