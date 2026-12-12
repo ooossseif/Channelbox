@@ -702,7 +702,9 @@ private fun TvAppContent(vm: TvViewModel, settings: AppSettings) {
                         "stop" -> if (mode == Mode.PLAYBACK) leavePlayback()
                         "up" -> if (mode != Mode.PLAYBACK) vm.zap(1)
                         "down" -> if (mode != Mode.PLAYBACK) vm.zap(-1)
-                        else -> Unit
+                        else -> if (cmd.key.startsWith("seek:") && mode == Mode.PLAYBACK) {
+                            cmd.key.removePrefix("seek:").toLongOrNull()?.let { seekTo(it) }
+                        }
                     }
                 }
             }

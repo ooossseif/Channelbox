@@ -84,14 +84,28 @@ class RemoteApi(
                     }
                 }.toString()
             }
-            "now" -> withContext(Dispatchers.Main) {
-                val exo = vm.player.exo
-                JSONObject()
-                    .put("channel", vm.current.value?.name ?: "")
-                    .put("playing", exo.isPlaying)
-                    .put("position", exo.currentPosition)
-                    .put("duration", exo.duration.takeIf { it > 0 } ?: 0L)
-                    .toString()
+            "now" -> {
+                val vod = vm.nowPlayingVod
+                val showTitle = vod?.second?.let { repo.vod.byId(it)?.title }
+                withContext(Dispatchers.Main) {
+                    val exo = vm.player.exo
+                    val o = JSONObject()
+                        .put("playing", exo.isPlaying)
+                        .put("buffering", exo.playbackState == androidx.media3.common.Player.STATE_BUFFERING)
+                        .put("position", exo.currentPosition.coerceAtLeast(0L))
+                        .put("duration", exo.duration.takeIf { it > 0 } ?: 0L)
+                    if (vod != null) {
+                        val (item, _) = vod
+                        val ep = if (showTitle != null && item.season > 0) "م${item.season} · ح${item.episode}" else ""
+                        o.put("type", "vod").put("id", item.id)
+                            .put("title", showTitle ?: item.title)
+                            .put("subtitle", if (showTitle != null) listOf(ep, item.title).filter { it.isNotBlank() }.joinToString(" · ") else "")
+                            .put("poster", item.poster ?: "")
+                    } else {
+                        o.put("type", "live").put("title", vm.current.value?.name ?: "").put("subtitle", "")
+                    }
+                    o.toString()
+                }
             }
             else -> null
         }

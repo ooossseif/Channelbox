@@ -1272,6 +1272,9 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
 
     private var playingVod: Pair<VodEntity, String?>? = null
 
+    /** The movie or episode playing now (and its show's id), for the phone remote. */
+    val nowPlayingVod: Pair<VodEntity, String?>? get() = playingVod
+
     /** Plays a movie or episode; [showId] links an episode to its show for "Continue watching". */
     fun playVod(item: VodEntity, startAt: Long, showId: String? = null) {
         endShift()
