@@ -17,7 +17,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+      SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 || secrets.SIGNING_KEYSTORE_B64 }}
       SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
       SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
       SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
@@ -64,7 +64,7 @@ jobs:
               | sed -E 's/^[[:space:]]+//; /^$/d; s/^(.)/\U\1/; s/^/- /' \
               | awk '!seen[$0]++'
             echo
-            echo "**Install:** Downloader code \`5502923\`, or download \`channelbox.apk\` below. Boxes already running Channelbox will offer the update."
+            echo "**Install:** Download \`channelbox.apk\` below. Boxes already running Channelbox will offer the update."
           } > release-notes.md
           cat release-notes.md
 
