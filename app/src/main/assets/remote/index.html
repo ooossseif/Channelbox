@@ -66,6 +66,33 @@
   #seek { width:100%; margin:12px 0 4px; accent-color:var(--acc); height:36px; }
   #player .times { display:flex; justify-content:space-between; color:var(--dim); font-size:15px; direction:ltr; }
   body.playing main { padding-bottom:calc(env(safe-area-inset-bottom) + 270px); }
+  .item .t { white-space:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+    overflow:hidden; unicode-bidi:plaintext; text-align:start; line-height:1.3; padding-bottom:2px; }
+  .item .y { color:var(--dim); font-size:14px; padding:0 8px 10px; }
+  .hero { display:flex; gap:14px; margin-bottom:14px; }
+  .hero img, .hero .ph { width:120px; height:180px; border-radius:12px; object-fit:cover; flex:none; background:#23262f; }
+  .hero .ht { flex:1; min-width:0; }
+  .hero .tt { font-size:23px; font-weight:700; line-height:1.25; unicode-bidi:plaintext; text-align:start; }
+  .hero .m { color:var(--dim); font-size:15px; margin:6px 0; }
+  .hero .p { color:#c9ccd3; font-size:15px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+  .hero .p.open { -webkit-line-clamp:unset; display:block; }
+  .bigbtn { display:block; width:100%; background:var(--acc); color:#fff; border:0; border-radius:14px; padding:14px;
+    text-align:center; font:inherit; font-weight:700; margin-bottom:14px; }
+  .bigbtn small { display:block; font-weight:400; font-size:14px; opacity:.85; }
+  .chips { display:flex; gap:8px; margin-bottom:12px; overflow-x:auto; }
+  .chip { flex:none; padding:8px 16px; border-radius:20px; background:var(--card); border:1px solid var(--line); color:var(--text); font:inherit; font-size:16px; }
+  .chip.on { background:var(--acc); border-color:var(--acc); }
+  .ep { display:flex; gap:12px; background:var(--card); border-radius:14px; padding:10px; margin-bottom:10px; align-items:center; position:relative; }
+  .ep.cur { outline:2px solid var(--acc); }
+  .ep .th { width:128px; height:72px; border-radius:9px; flex:none; position:relative; overflow:hidden; background:#23262f; }
+  .ep .th img { width:100%; height:100%; object-fit:cover; }
+  .ep .th .bar { position:absolute; bottom:0; left:0; right:0; height:5px; background:rgba(0,0,0,.5); }
+  .ep .ei { flex:1; min-width:0; }
+  .ep .n { font-weight:700; font-size:20px; }
+  .ep .s { color:var(--dim); font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; unicode-bidi:plaintext; }
+  .ep .tag { position:absolute; top:8px; left:10px; font-size:13px; padding:2px 8px; border-radius:8px; }
+  .tag.done { background:#1f3b2a; color:#6fdc8c; } .tag.here { background:var(--acc); color:#fff; }
+  #pTitle { unicode-bidi:plaintext; text-align:start; }
   #toast { position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 96px); max-width:90%; text-align:center; transform:translateX(-50%);
     background:#2b2f3a; padding:12px 18px; border-radius:22px; font-size:17px; opacity:0; transition:opacity .2s; z-index:9; pointer-events:none; }
   #toast.show { opacity:1; }
@@ -122,6 +149,19 @@ async function play(type, id, label) {
   } catch { toast('ما قدرت أوصل للتلفزيون'); }
 }
 
+// "Johnson Family Vacation (2004) | مترجم" → title "Johnson Family Vacation", meta "2004 · مترجم"
+function splitTitle(t, year) {
+  let title = String(t || ''), meta = [];
+  const parts = title.split('|');
+  title = parts.shift();
+  const y = title.match(/\((\d{4})\)/) || title.match(/\b(19|20)\d{2}\s*$/);
+  if (y) { meta.push(y[1].length === 4 ? y[1] : y[0].trim()); title = title.replace(y[0], ''); }
+  else if (year) meta.push(year);
+  parts.forEach(p => { p = p.trim(); if (p) meta.push(p); });
+  title = title.replace(/\s*[-–:]\s*$/, '').replace(/\s+/g, ' ').trim();
+  return { title: title || String(t), meta: [...new Set(meta)].join(' · ') };
+}
+const sameKey = s => String(s).toLowerCase().replace(/\(\d{4}\)|\|.*$/g, '').replace(/[^\p{L}\p{N}]/gu, '');
 function cards(items, onTap) {
   if (!items.length) return '<div class="empty">ما في شي هون بعد</div>';
   return '<div class="grid">' + items.map((it, i) => `
@@ -129,7 +169,7 @@ function cards(items, onTap) {
       ${it.poster ? `<img loading="lazy" src="${esc(it.poster)}" onerror="this.outerHTML='<div class=ph>${esc(it.title).replace(/'/g,'')}</div>'">`
                   : `<div class="ph">${esc(it.title)}</div>`}
       ${it.pct ? `<div class="bar"><i style="width:${Math.min(100, it.pct)}%"></i></div>` : ''}
-      <div class="t">${esc(it.title)}</div>
+      ${(() => { const s = splitTitle(it.title, it.year); return `<div class="t" dir="auto">${esc(s.title)}</div>${s.meta ? `<div class="y">${esc(s.meta)}</div>` : ''}`; })()}
     </div>`).join('') + '</div>';
 }
 // Channel badge: the real logo when the provider has one, otherwise the short name on a colour
@@ -180,7 +220,10 @@ const tabs = {
           <span class="n">${esc(c.number)}</span>
           <div class="grow"><div>${esc(c.name)}</div><div class="g">${esc(c.group)}</div></div>
         </div>`).join('') || '<div class="empty">ما في نتائج</div>';
-      $('#cl').querySelectorAll('.row').forEach(el => el.onclick = () => play('channel', el.dataset.id, el.dataset.name));
+      $('#cl').querySelectorAll('.row').forEach(el => el.onclick = () => {
+        document.querySelectorAll('#cl .row').forEach(x => x.classList.toggle('now', x === el));
+        play('channel', el.dataset.id, el.dataset.name);
+      });
     };
     $('#cq').oninput = e => draw(e.target.value.trim());
     draw('');
@@ -226,23 +269,49 @@ async function library(kind, title) {
 }
 
 async function episodes(show, back) {
-  $('#title').textContent = show.title;
+  const st = splitTitle(show.title, show.year);
+  $('#title').textContent = st.title;
   loading();
-  const eps = await get('episodes', { id: show.id });
-  const seasons = [...new Set(eps.map(e => e.season))];
+  const d = await get('episodes', { id: show.id });
+  const eps = d.episodes || [], seasons = d.seasons && d.seasons.length ? d.seasons : [...new Set(eps.map(e => e.season))];
+  const info = d.show || show, r = d.resume;
+  const meta = [st.meta, info.rating ? '⭐ ' + info.rating : '', seasons.length > 1 ? seasons.length + ' مواسم' : ''].filter(Boolean).join(' · ');
+  let season = r ? r.season : seasons[0];
   view.innerHTML = `<button class="back">‹ رجوع</button>
-    <div class="row" id="resume"><div class="grow"><div>▶︎ كمّل من وين وقفت</div></div></div>
-    ${seasons.map(s => `<h3 style="margin:18px 0 10px;font-size:19px;color:var(--dim)">الموسم ${esc(s)}</h3>` +
-      eps.filter(e => e.season === s).map(e => `
-        <div class="row" data-id="${esc(e.id)}">
-          <span class="n">${esc(e.episode)}</span>
-          <div class="grow"><div>${esc(e.title)}</div>
-            ${e.pct ? `<div class="bar" style="margin-top:6px"><i style="width:${Math.min(100, e.pct)}%"></i></div>` : ''}</div>
-        </div>`).join('')).join('')}`;
+    <div class="hero">
+      ${info.poster ? `<img src="${esc(info.poster)}" onerror="this.style.visibility='hidden'">` : '<div class="ph"></div>'}
+      <div class="ht"><div class="tt" dir="auto">${esc(st.title)}</div>
+        ${meta ? `<div class="m">${esc(meta)}</div>` : ''}
+        ${info.plot ? `<div class="p" id="plot">${esc(info.plot)}</div>` : ''}</div>
+    </div>
+    <button class="bigbtn" id="resume">${r
+      ? `▶︎ كمّل ${seasons.length > 1 ? 'م' + esc(r.season) + ' · ' : ''}الحلقة ${esc(r.episode)}<small>من ${fmt(r.position)}${r.duration ? ' · باقي ' + Math.max(1, Math.round((r.duration - r.position) / 60000)) + ' دقيقة' : ''}</small>`
+      : '▶︎ ابدأ من الحلقة الأولى'}</button>
+    ${seasons.length > 1 ? `<div class="chips">${seasons.map(x => `<button class="chip" data-s="${esc(x)}">الموسم ${esc(x)}</button>`).join('')}</div>` : ''}
+    <div id="eps"></div>`;
   view.querySelector('.back').onclick = back;
-  $('#resume').onclick = () => play('series', show.id, show.title);
-  view.querySelectorAll('.row[data-id]').forEach(el =>
-    el.onclick = () => play('episode', el.dataset.id, show.title));
+  $('#resume').onclick = () => play('series', show.id, st.title);
+  const plot = $('#plot'); if (plot) plot.onclick = () => plot.classList.toggle('open');
+  const key = sameKey(st.title);
+  const draw = () => {
+    view.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', String(c.dataset.s) === String(season)));
+    $('#eps').innerHTML = eps.filter(e => String(e.season) === String(season)).map(e => {
+      const here = r && r.id === e.id, done = !here && e.pct >= 90;
+      const name = sameKey(e.title).startsWith(key) ? '' : e.title;
+      const mins = e.duration ? Math.round(e.duration / 60000) + ' د' : '';
+      const sub = here ? [mins, 'وقفت عند ' + fmt(e.position)].filter(Boolean).join(' · ') : [name, mins].filter(Boolean).join(' · ');
+      return `<div class="ep${here ? ' cur' : ''}" data-id="${esc(e.id)}">
+        <div class="th">${e.poster && e.poster !== info.poster ? `<img loading="lazy" src="${esc(e.poster)}" onerror="this.remove()">` : ''}
+          ${e.pct ? `<div class="bar"><i style="width:${Math.min(100, e.pct)}%;display:block;height:100%;background:var(--acc)"></i></div>` : ''}</div>
+        <div class="ei"><div class="n">الحلقة ${esc(e.episode)}</div>${sub ? `<div class="s" dir="auto">${esc(sub)}</div>` : ''}</div>
+        ${here ? '<span class="tag here">هون وقفت</span>' : done ? '<span class="tag done">✓ تمّت</span>' : ''}
+      </div>`;
+    }).join('') || '<div class="empty">ما في حلقات</div>';
+    $('#eps').querySelectorAll('.ep').forEach(el => el.onclick = () => play('episode', el.dataset.id, st.title));
+    const cur = $('#eps .ep.cur'); if (cur) cur.scrollIntoView({ block: 'center' });
+  };
+  view.querySelectorAll('.chip').forEach(c => c.onclick = () => { season = c.dataset.s; draw(); });
+  draw();
 }
 
 let current = 'continue';
@@ -262,12 +331,15 @@ async function pollNow(soon) {
   let n = null;
   try { n = await get('now'); } catch {}
   last = n;
+  if (current === 'channels' && n && n.type === 'live') {
+    document.querySelectorAll('#cl .row').forEach(el => el.classList.toggle('now', el.dataset.id === n.id));
+  }
   const vod = n && n.type === 'vod';
   $('#now').textContent = !n || !n.title ? '' : (n.buffering ? '… ' : n.playing ? '● ' : '❚❚ ') + n.title;
   document.body.classList.toggle('playing', !!vod);
   $('#player').classList.toggle('show', !!vod);
   if (vod) {
-    $('#pTitle').textContent = n.title;
+    $('#pTitle').textContent = splitTitle(n.title).title;
     $('#pSub').textContent = n.subtitle || '';
     if (n.poster && $('#pPoster').getAttribute('src') !== n.poster) $('#pPoster').src = n.poster;
     $('#pPoster').style.visibility = n.poster ? 'visible' : 'hidden';

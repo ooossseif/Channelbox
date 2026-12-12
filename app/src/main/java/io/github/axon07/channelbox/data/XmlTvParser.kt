@@ -11,7 +11,7 @@ import java.util.TimeZone
 class XmlTvParser(private val parser: XmlPullParser) {
 
     fun interface ChannelCallback {
-        fun onChannel(id: String, displayNames: List<String>)
+        fun onChannel(id: String, displayNames: List<String>, icon: String?)
     }
 
     fun interface ProgrammeCallback {
@@ -49,6 +49,7 @@ class XmlTvParser(private val parser: XmlPullParser) {
     private fun readChannel(cb: ChannelCallback) {
         val id = parser.getAttributeValue(null, "id")
         val names = ArrayList<String>(2)
+        var icon: String? = null
         val depth = parser.depth
         while (true) {
             val e = parser.next()
@@ -56,9 +57,11 @@ class XmlTvParser(private val parser: XmlPullParser) {
             if (e == XmlPullParser.END_TAG && parser.depth == depth) break
             if (e == XmlPullParser.START_TAG && parser.name == "display-name") {
                 safeText()?.let { names += it }
+            } else if (e == XmlPullParser.START_TAG && parser.name == "icon" && icon == null) {
+                icon = parser.getAttributeValue(null, "src")?.trim()?.takeIf { it.startsWith("http") }
             }
         }
-        if (!id.isNullOrBlank()) cb.onChannel(id.trim(), names)
+        if (!id.isNullOrBlank()) cb.onChannel(id.trim(), names, icon)
     }
 
     private fun readProgramme(cb: ProgrammeCallback) {

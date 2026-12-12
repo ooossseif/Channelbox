@@ -381,6 +381,19 @@ class SettingsStore(private val context: Context) {
         val GUIDE_PAST = intPreferencesKey("guide_past_hours")
         val LAST_GUIDE_REFRESH = longPreferencesKey("last_guide_refresh")
         val LAST_CHANNEL_SNAPSHOT = stringPreferencesKey("last_channel_snapshot")
+        val GUIDE_LOGOS = stringPreferencesKey("guide_logos")
+    }
+
+    /** Channel id → logo from a TV guide (XMLTV <icon>), saved after each guide load. */
+    val guideLogos: Flow<Map<String, String>> = context.dataStore.data.map { p ->
+        runCatching {
+            (Json.parseToJsonElement(p[Keys.GUIDE_LOGOS] ?: return@map emptyMap<String, String>()) as JsonObject)
+                .mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun setGuideLogos(map: Map<String, String>) = context.dataStore.edit { prefs ->
+        prefs[Keys.GUIDE_LOGOS] = JsonObject(map.mapValues { JsonPrimitive(it.value) }).toString()
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }

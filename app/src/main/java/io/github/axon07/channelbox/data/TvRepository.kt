@@ -704,6 +704,7 @@ class TvRepository(
         keepDescriptions = settings.current().storeDescriptions
         val keepTo = now + settings.current().guideDays.coerceIn(1, 14) * 24 * HOUR
         val filled = HashSet<String>() // guide ids that already have programmes from an earlier source
+        val icons = HashMap<String, String>() // guide id (lower-case) → logo
 
         // The old guide stays on screen while the new one loads: each channel's old programmes are
         // swapped out when its new ones arrive, and leftovers are removed at the end.
@@ -729,7 +730,7 @@ class TvRepository(
             try {
                 got = when {
                     StalkerLoader.isGuideUrl(url) -> importStalkerGuide(StalkerLoader.guidePlaylist(url), channels, matcher, filled, keepFrom, keepTo)
-                    else -> importOne(url, matcher, filled, keepFrom, keepTo, spec.shiftMs)
+                    else -> importOne(url, matcher, filled, keepFrom, keepTo, spec.shiftMs, icons)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -754,6 +755,10 @@ class TvRepository(
         val changed = channels.filter { ch -> matcher.assigned[ch.id]?.let { it != ch.epgId } == true }
         if (changed.isNotEmpty()) {
             db.withTransaction { changed.forEach { db.channels().setEpgId(it.id, matcher.assigned.getValue(it.id)) } }
+        }
+        if (icons.isNotEmpty()) {
+            val logos = channels.mapNotNull { ch -> matcher.assigned[ch.id]?.let { icons[it] }?.let { ch.id to it } }.toMap()
+            runCatching { settings.setGuideLogos(logos) }
         }
         return count
     }
@@ -812,6 +817,7 @@ class TvRepository(
         keepFrom: Long,
         keepTo: Long,
         shiftMs: Long = 0L,
+        icons: MutableMap<String, String> = HashMap(),
     ): Int {
         var count = 0
         val fromThisSource = HashSet<String>()
@@ -836,7 +842,10 @@ class TvRepository(
             runCatching { parser.setFeature("http://xmlpull.org/v1/doc/features.html#relaxed", true) }
             parser.setInput(maybeGunzip(input), null)
             XmlTvParser(parser).parse(
-                onChannel = { id, names -> matcher.onChannel(id, names) },
+                onChannel = { id, names, icon ->
+                    matcher.onChannel(id, names)
+                    if (icon != null) icons.putIfAbsent(id.trim().lowercase(), icon)
+                },
                 onProgramme = { channelId, rawStart, rawStop, title, desc ->
                     val start = rawStart + shiftMs
                     val stop = rawStop + shiftMs

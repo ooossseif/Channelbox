@@ -35,6 +35,18 @@ object KnownLogos {
         "mbcmasr1" to "united-arab-emirates/mbc-maser-ae.png",
         "mbcmasr2" to "united-arab-emirates/mbc-maser-2-ae.png",
         "mbcmax" to "united-arab-emirates/mbc-max-ae.png",
+        // Sport and news
+        "beinsports1" to "international/beinsports/old/stacked/bein-sports-1-int.png",
+        "beinsports2" to "international/beinsports/old/stacked/bein-sports-2-int.png",
+        "beinsports3" to "international/beinsports/old/stacked/bein-sports-3-int.png",
+        "beinsports4" to "international/beinsports/old/stacked/bein-sports-4-int.png",
+        "beinsports5" to "international/beinsports/old/stacked/bein-sports-5-int.png",
+        "dubaisports1" to "united-arab-emirates/dubai-sports-tv-ae.png",
+        "skynewsarabic" to "world-middle-east/sky-news-arabia-mea.png",
+        "skynewsarabia" to "world-middle-east/sky-news-arabia-mea.png",
+        "alhadath" to "united-arab-emirates/al-arabiya-al-hadath-ae.png",
+        "alarabiya" to "united-arab-emirates/al-arabiya-ae.png",
+        "france24arabic" to "international/france-24-int.png",
         // National Geographic
         "natgeoabudhabi" to "united-arab-emirates/national-geographic-abu-dhabi-ae.png",
         "nationalgeographicabudhabi" to "united-arab-emirates/national-geographic-abu-dhabi-ae.png",

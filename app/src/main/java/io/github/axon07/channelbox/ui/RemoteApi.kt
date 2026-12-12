@@ -54,20 +54,33 @@ class RemoteApi(
                 JSONArray().apply { items.forEach { put(item(it)) } }.toString()
             }
             "episodes" -> {
-                val show = params["id"]?.let { repo.vod.byId(it) } ?: return@runBlocking "[]"
+                val show = params["id"]?.let { repo.vod.byId(it) } ?: return@runBlocking "{}"
                 val eps = vm.episodes(show)
                 val progress = vm.vodProgress.value
-                JSONArray().apply {
-                    eps.forEach { ep ->
-                        episodeCache[ep.id] = ep to show
-                        val p = progress[ep.id]
-                        put(
-                            item(ep)
-                                .put("season", ep.season).put("episode", ep.episode)
-                                .put("pct", if (p != null && p.duration > 0) (p.position * 100 / p.duration).toInt() else 0)
-                        )
-                    }
-                }.toString()
+                val last = repo.vod.latestForShow(show.id)
+                val list = JSONArray()
+                eps.forEach { ep ->
+                    episodeCache[ep.id] = ep to show
+                    val p = progress[ep.id]
+                    val pct = if (p != null && p.duration > 0) (p.position * 100 / p.duration).toInt() else 0
+                    list.put(
+                        item(ep)
+                            .put("season", ep.season).put("episode", ep.episode)
+                            .put("pct", pct)
+                            .put("position", p?.position ?: 0L)
+                            .put("duration", p?.duration ?: 0L)
+                    )
+                }
+                val resume = last?.let { l -> eps.firstOrNull { it.id == l.id } }?.let { ep ->
+                    JSONObject().put("id", ep.id).put("season", ep.season).put("episode", ep.episode)
+                        .put("position", last.position).put("duration", last.duration)
+                }
+                JSONObject()
+                    .put("show", item(show))
+                    .put("seasons", JSONArray(eps.map { it.season }.distinct().sorted()))
+                    .put("resume", resume ?: JSONObject.NULL)
+                    .put("episodes", list)
+                    .toString()
             }
             "channels" -> {
                 val all = vm.allChannels.value
@@ -103,6 +116,7 @@ class RemoteApi(
                             .put("poster", item.poster ?: "")
                     } else {
                         o.put("type", "live").put("title", vm.current.value?.name ?: "").put("subtitle", "")
+                            .put("id", vm.current.value?.id ?: "")
                     }
                     o.toString()
                 }
@@ -173,6 +187,8 @@ class RemoteApi(
         .put("poster", v.poster ?: "")
         .put("year", v.year ?: "")
         .put("category", v.category)
+        .put("plot", v.plot ?: "")
+        .put("rating", v.rating ?: "")
 
     private fun error(msg: String) = "{\"error\":${RemoteServer.quote(msg)}}"
 }

@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -186,12 +187,60 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
 
     fun originalGroup(shown: String): String = groupOriginals[shown] ?: shown
 
+    /**
+     * Pictures for favourite channels without a real logo: the logo from the TV guide, otherwise the
+     * poster of the show the channel is named after ("باب الحارة" → the show in your library).
+     */
+    private val posterLogos = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val favoriteLogos: Flow<Map<String, String>> =
+        combine(c.settings.guideLogos, repo.favoriteOrder, posterLogos) { guide, fav, posters ->
+            val out = HashMap<String, String>()
+            fav.forEach { id -> (guide[id] ?: posters[id])?.let { out[id] = it } }
+            out as Map<String, String>
+        }.distinctUntilChanged()
+
+    private val posterJob = viewModelScope.launch(Dispatchers.IO) {
+        combine(repo.favoriteOrder, savedRows) { fav, rows -> fav to rows }.collectLatest { (fav, rows) ->
+            val byId = rows.associateBy { it.id }
+            repeat(6) { attempt ->
+                val out = HashMap<String, String>()
+                for (id in fav) {
+                    val ch = byId[id] ?: continue
+                    if (io.github.axon07.channelbox.data.KnownLogos.forName(ch.name) != null) continue
+                    val query = showQuery(ch.name)
+                    val want = titleKey(query)
+                    if (want.length < 3) continue
+                    val hit = runCatching { repo.vod.search(io.github.axon07.channelbox.data.VodKind.SERIES, query, 20) }.getOrNull()
+                        ?.firstOrNull { !it.poster.isNullOrBlank() && titleKey(it.title).startsWith(want) }
+                    if (hit != null) out[id] = hit.poster!!
+                }
+                posterLogos.value = out
+                if (out.isNotEmpty()) return@collectLatest
+                delay(60_000L * (attempt + 1)) // the library may still be loading
+            }
+        }
+    }
+
+    /** "باب الحارة HD" → "باب الحارة" */
+    private fun showQuery(name: String) = name
+        .replace(Regex("""(?i)\b(hd|fhd|sd|4k|tv)\b"""), " ")
+        .replace(Regex("""\s+"""), " ").trim()
+
+    /** Comparable form of a title: no year, no "| مترجم", no punctuation, Arabic letters unified. */
+    private fun titleKey(t: String) = t.substringBefore('|').lowercase()
+        .replace(Regex("""\(\d{4}\)|\b\d{4}\b"""), " ")
+        .replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا').replace('ة', 'ه').replace('ى', 'ي')
+        .filter { it.isLetterOrDigit() }
+
     /** The playlist's channels with your names, numbers and hidden items applied. */
-    val allChannels: StateFlow<List<ChannelEntity>> = combine(savedRows, overrides, enabledPlaylistIds) { saved, ov, live ->
+    val allChannels: StateFlow<List<ChannelEntity>> = combine(savedRows, overrides, enabledPlaylistIds, favoriteLogos) { saved, ov, live, favLogos ->
         // Only channels of playlists that exist and are on: a removed playlist disappears at once,
         // without waiting for the reload that deletes its rows.
         val list = (if (saved.all { playlistOf(it) in live }) saved else saved.filter { playlistOf(it) in live })
-            .map { ch -> io.github.axon07.channelbox.data.KnownLogos.forName(ch.name)?.let { ch.copy(logoUrl = it) } ?: ch }
+            .map { ch ->
+                (io.github.axon07.channelbox.data.KnownLogos.forName(ch.name) ?: favLogos[ch.id])
+                    ?.let { ch.copy(logoUrl = it) } ?: ch
+            }
         if (ov.isEmpty()) {
             groupOriginals = emptyMap()
             return@combine list
