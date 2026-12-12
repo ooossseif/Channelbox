@@ -202,6 +202,7 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     private val posterJob = viewModelScope.launch(Dispatchers.IO) {
         // Shows whose channel uses a short name, and part numbers allowed after a title.
         val showAliases = mapOf("طاش" to "طاش ما طاش")
+        val noPoster = setOf("عمر") // the library's "عمر" is another show
         val partSuffix = Regex("""^(ج|جزء|الجزء)?\d{1,2}$""")
         combine(repo.favoriteOrder, savedRows) { fav, rows -> fav to rows }.collectLatest { (fav, rows) ->
             val byId = rows.associateBy { it.id }
@@ -212,6 +213,7 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
                     if (io.github.axon07.channelbox.data.KnownLogos.forName(ch.name) != null) continue
                     // Only channels named after a show: "SHAHID VIP - باب الحارة" → "باب الحارة".
                     if (!ch.name.contains(" - ")) continue
+                    if (showQuery(ch.name) in noPoster) continue
                     val query = showAliases[showQuery(ch.name)] ?: showQuery(ch.name)
                     val want = titleKey(query)
                     if (want.length < 2) continue
