@@ -90,6 +90,8 @@
   .ep .ei { flex:1; min-width:0; }
   .ep .n { font-weight:700; font-size:20px; }
   .ep .s { color:var(--dim); font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; unicode-bidi:plaintext; }
+  .ep.nopic { padding:14px 16px; }
+  .ep.nopic .bar { height:5px; background:#333; border-radius:3px; margin-top:8px; overflow:hidden; }
   .ep .tag { position:absolute; top:8px; left:10px; font-size:13px; padding:2px 8px; border-radius:8px; }
   .tag.done { background:#1f3b2a; color:#6fdc8c; } .tag.here { background:var(--acc); color:#fff; }
   #pTitle { unicode-bidi:plaintext; text-align:start; }
@@ -316,10 +318,13 @@ async function episodes(show, back) {
       const name = sameKey(e.title).startsWith(key) ? '' : e.title;
       const mins = e.duration ? Math.round(e.duration / 60000) + ' د' : '';
       const sub = here ? [mins, 'وقفت عند ' + fmt(e.position)].filter(Boolean).join(' · ') : [name, mins].filter(Boolean).join(' · ');
-      return `<div class="ep${here ? ' cur' : ''}" data-id="${esc(e.id)}">
-        <div class="th">${e.poster && e.poster !== info.poster ? `<img loading="lazy" src="${esc(e.poster)}" onerror="this.remove()">` : ''}
-          ${e.pct ? `<div class="bar"><i style="width:${Math.min(100, e.pct)}%;display:block;height:100%;background:var(--acc)"></i></div>` : ''}</div>
-        <div class="ei"><div class="n">الحلقة ${esc(e.episode)}</div>${sub ? `<div class="s" dir="auto">${esc(sub)}</div>` : ''}</div>
+      // A picture box only when the provider has a picture for this episode (Arabic shows usually don't).
+      const pic = e.poster && e.poster !== info.poster;
+      const bar = e.pct ? `<div class="bar"><i style="width:${Math.min(100, e.pct)}%;display:block;height:100%;background:var(--acc)"></i></div>` : '';
+      return `<div class="ep${here ? ' cur' : ''}${pic ? '' : ' nopic'}" data-id="${esc(e.id)}">
+        ${pic ? `<div class="th"><img loading="lazy" src="${esc(e.poster)}" onerror="this.parentNode.remove()">${bar}</div>` : ''}
+        <div class="ei"><div class="n">الحلقة ${esc(e.episode)}</div>${sub ? `<div class="s" dir="auto">${esc(sub)}</div>` : ''}
+          ${pic ? '' : bar}</div>
         ${here ? '<span class="tag here">هون وقفت</span>' : done ? '<span class="tag done">✓ تمّت</span>' : ''}
       </div>`;
     }).join('') || '<div class="empty">ما في حلقات</div>';
