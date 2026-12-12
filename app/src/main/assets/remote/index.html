@@ -39,7 +39,8 @@
   .row .n { color:var(--dim); font-size:16px; min-width:34px; }
   .logo { width:56px; height:56px; border-radius:10px; flex:none; display:flex; align-items:center; justify-content:center;
     font-weight:700; font-size:16px; color:#fff; overflow:hidden; letter-spacing:.3px; }
-  .logo img { width:100%; height:100%; object-fit:contain; background:#fff; }
+  .logo img { width:100%; height:100%; object-fit:contain; padding:4px; }
+  .logo.real { background:#0b0c10 !important; border:1px solid var(--line); }
   .row .g { color:var(--dim); font-size:15px; }
   .row.now { outline:2px solid var(--acc); }
   .row .grow { flex:1; min-width:0; } .row .grow div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -144,9 +145,9 @@ function shortName(name) {
 function logo(c, uses) {
   let h = 0; for (const ch of c.name) h = (h * 31 + ch.codePointAt(0)) >>> 0;
   const bg = `hsl(${h % 360} 55% 38%)`;
-  const real = c.logo && uses[c.logo] < 3;
+  const real = c.logo && (c.logo.includes('/tv-logo/tv-logos/') || uses[c.logo] < 3);
   const txt = esc(shortName(c.name));
-  return `<div class="logo" style="background:${bg}">${real
+  return `<div class="logo${real ? ' real' : ''}" style="background:${bg}">${real
     ? `<img loading="lazy" src="${esc(c.logo)}" onerror="this.parentNode.textContent='${txt}'">` : txt}</div>`;
 }
 function bindCards(items, onTap) {

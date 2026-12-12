@@ -190,7 +190,8 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     val allChannels: StateFlow<List<ChannelEntity>> = combine(savedRows, overrides, enabledPlaylistIds) { saved, ov, live ->
         // Only channels of playlists that exist and are on: a removed playlist disappears at once,
         // without waiting for the reload that deletes its rows.
-        val list = if (saved.all { playlistOf(it) in live }) saved else saved.filter { playlistOf(it) in live }
+        val list = (if (saved.all { playlistOf(it) in live }) saved else saved.filter { playlistOf(it) in live })
+            .map { ch -> io.github.axon07.channelbox.data.KnownLogos.forName(ch.name)?.let { ch.copy(logoUrl = it) } ?: ch }
         if (ov.isEmpty()) {
             groupOriginals = emptyMap()
             return@combine list
