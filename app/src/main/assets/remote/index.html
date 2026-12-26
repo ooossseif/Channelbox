@@ -124,10 +124,7 @@
   .vol .vt { color:var(--dim); font-size:15px; margin-bottom:10px; }
   .vol .vrow { display:flex; gap:12px; align-items:center; justify-content:center; }
   .vol button { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:16px; font-size:24px; min-width:64px; min-height:58px; }
-  .vol .wide { width:100%; font-size:18px; }
   .vol .vl { min-width:84px; font-size:20px; }
-  .vol input { width:100%; box-sizing:border-box; font-size:26px; letter-spacing:6px; text-align:center; padding:12px; margin-bottom:12px;
-    background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:14px; text-transform:uppercase; }
 
   /* Show page */
   .hero { display:flex; gap:14px; margin-bottom:14px; }
@@ -246,7 +243,7 @@ const KEYS = ["Continue","Series","Movies","Channels","Remote","Continue watchin
   "This USB stick is FAT32: files over 4 GB won't fit. Format it as exFAT on a computer.","Ready","Downloading {}%",
   "Waiting – the TV is playing","Waiting for the night","Waiting","USB stick: {} GB free of {} GB","Download only at night (1–7 am)",
   "Delete after watching to the end","Play them on the TV as usual: a downloaded one plays from the USB stick, even without internet.",
-  "Open {}","TV volume","Connect TV volume","Once only: the TV shows a code, you type it here","Type the code shown on the TV","Connect"];
+  "Open {}","TV volume","App volume (this app only)"];
 let T = {};
 const t = (k, ...a) => { let s = T[k] || k, i = 0; return s.replace(/\{\}/g, () => a[i++] ?? ''); };
 async function loadLang() {
@@ -545,36 +542,17 @@ const tabs = {
   },
 };
 
-// ---- TV volume (the box's own remote service; paired once with a code shown on the TV) ----
+// ---- Volume: the box's own, or only Channelbox's sound when the box ignores it ----
 async function volume(v) {
   const box = $('#vol'); if (!box) return;
   if (!v) { try { v = await call('volume'); } catch { return; } }
-  if (!v.paired) {
-    box.innerHTML = `<div class="vol"><div class="vt">${esc(t('TV volume'))}</div>
-      <button class="wide" id="vPair">${esc(t('Connect TV volume'))}</button>
-      <div class="empty" style="padding:6px">${esc(t('Once only: the TV shows a code, you type it here'))}</div></div>`;
-    $('#vPair').onclick = async () => {
-      const r = await post('tvpair', {});
-      if (r && r.error) return toast(t('That didn\'t work: {}', r.error), 5000);
-      box.innerHTML = `<div class="vol"><div class="vt">${esc(t('Type the code shown on the TV'))}</div>
-        <input id="vCode" maxlength="6" autocapitalize="characters" autocomplete="off" dir="ltr" placeholder="A1B2C3">
-        <button class="wide" id="vOk">${esc(t('Connect'))}</button></div>`;
-      $('#vCode').focus();
-      $('#vOk').onclick = async () => {
-        const r2 = await post('tvpair', { code: $('#vCode').value.trim() });
-        if (r2 && r2.error) return toast(t('That didn\'t work: {}', r2.error), 5000);
-        volume(r2);
-      };
-    };
-    return;
-  }
   const lvl = v.level != null ? (v.muted ? '🔇' : `${v.level} / ${v.max}`) : '–';
-  box.innerHTML = `<div class="vol"><div class="vt">${esc(t('TV volume'))}</div>
+  box.innerHTML = `<div class="vol"><div class="vt">${esc(t(v.own ? 'App volume (this app only)' : 'TV volume'))}</div>
     <div class="vrow" dir="ltr"><button data-v="down">－</button><span class="vl">${esc(lvl)}</span><button data-v="up">＋</button><button data-v="mute">🔇</button></div></div>`;
   box.querySelectorAll('[data-v]').forEach(b => b.onclick = async () => {
     if (navigator.vibrate) navigator.vibrate(15);
     const r = await post('volume', { key: b.dataset.v });
-    if (r && r.error) { if (r.error === 'not paired') return volume(); return toast(t('That didn\'t work: {}', r.error), 4000); }
+    if (!r || r.error) return toast(t('That didn\'t work: {}', (r && r.error) || ''), 4000);
     volume(r);
   });
 }

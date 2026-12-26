@@ -120,9 +120,9 @@ class AppContainer(context: Context, val settings: SettingsStore, val startupNet
     /** Multi-TV sync of profiles and progress (off until two TVs are linked). */
     val sync = io.github.axon07.channelbox.system.TvSync(context.applicationContext, profiles, remote, http).also { it.start() }
 
-    /** TV volume through the box's Android TV Remote Service (paired once from the phone page). */
-    val tvLink = io.github.axon07.channelbox.system.TvRemoteLink(context.filesDir.resolve("tvremote")) {
-        listOfNotNull("127.0.0.1", io.github.axon07.channelbox.system.PhoneLink.lanAddress()?.hostAddress).distinct()
+    init {
+        // v0.12.0 kept a TV remote pairing here; the volume buttons don't need one any more.
+        context.filesDir.resolve("tvremote").deleteRecursively()
     }
 }
 

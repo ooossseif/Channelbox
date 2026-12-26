@@ -585,13 +585,6 @@
  "Welcome tour": "جولة تعريفية",
  "How to move around, favourites, movies & shows and the phone remote": "التنقل، المفضلة، الأفلام والمسلسلات، والتحكم من الجوال",
  "TV volume": "صوت التلفزيون",
- "Connect TV volume": "ربط صوت التلفزيون",
- "Once only: the TV shows a code, you type it here": "مرّة وحدة بس: بيطلع رمز عالتلفزيون وبتكتبو هون",
- "Type the code shown on the TV": "اكتب الرمز اللي طالع عالتلفزيون",
- "Connect": "ربط",
- "The TV didn't answer – try again": "التلفزيون ما ردّ، جرّب كمان مرّة",
- "Wrong code – check the code on the TV": "الرمز غلط، شوف الرمز عالتلفزيون",
- "Couldn't reach the TV remote service – try again": "ما قدرنا نوصل لخدمة الريموت بالبوكس، جرّب كمان مرّة",
  "Download to watch without internet": "نزّلو لتحضرو بلا إنترنت",
  "The next {} episodes": "الحلقات الـ{} الجايين",
  "From where you stopped. It downloads when nobody is watching.": "من وين وقفت. بينزل لمّا ما حدا عم يحضر.",
@@ -630,5 +623,6 @@
  "Didn't find it. Check the code and that both TVs are on the same Wi-Fi": "لم يتم العثور عليه. تأكد من الرمز ومن أن التلفزيونين على نفس الواي فاي",
  "Off. Profiles and progress follow each person to another TV in the home": "متوقف. الملفات الشخصية والتقدم تنتقل مع كل شخص إلى تلفزيون آخر في المنزل",
  "OK": "حسناً",
- "Open {}": "افتح {}"
+ "Open {}": "افتح {}",
+ "App volume (this app only)": "صوت التطبيق (بهالتطبيق بس)"
 }

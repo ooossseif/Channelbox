@@ -6,6 +6,7 @@ import io.github.axon07.channelbox.data.VodEntity
 import io.github.axon07.channelbox.data.VodKind
 import io.github.axon07.channelbox.system.ProfileStore
 import io.github.axon07.channelbox.system.RemoteServer
+import io.github.axon07.channelbox.system.VolumeControl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -31,17 +32,13 @@ class RemoteApi(
     private val vm: TvViewModel,
     private val repo: TvRepository,
     private val profiles: ProfileStore,
-    private val tvLink: io.github.axon07.channelbox.system.TvRemoteLink,
+    private val volume: VolumeControl,
     private val send: (RemoteCommand) -> Unit,
 ) : RemoteServer.Api {
 
-    /** The TV's volume as the page shows it. */
-    private fun volumeJson(): String {
-        val v = tvLink.volume
-        return JSONObject().put("paired", tvLink.paired).apply {
-            if (v != null) put("level", v.level).put("max", v.max).put("muted", v.muted)
-        }.toString()
-    }
+    /** The volume as the page shows it; "own" = only Channelbox's sound. */
+    private fun volumeJson(v: VolumeControl.State): String =
+        JSONObject().put("level", v.level).put("max", v.max).put("muted", v.muted).put("own", v.own).toString()
 
     /** Episodes fetched for the page (Xtream episodes aren't stored), so a tap can play them. */
     private val episodeCache = ConcurrentHashMap<String, Pair<VodEntity, VodEntity>>()
@@ -74,7 +71,7 @@ class RemoteApi(
                 JSONArray().apply { items.forEach { put(item(it)) } }.toString()
             }
             "episodes" -> episodesJson(params["id"], p)
-            "volume" -> volumeJson()
+            "volume" -> volumeJson(volume.state())
             "downloads" -> vm.downloads.json().toString()
             // The other linked TVs' pages ("which TV?").
             "tvs" -> JSONArray().apply {
@@ -130,34 +127,9 @@ class RemoteApi(
                 JSONObject().put("lang", lang).put("rtl", lang in setOf("ar", "fa", "ur")).put("t", t).toString()
             }
             "volume" -> {
-                val key = when (params["key"]) {
-                    "up" -> io.github.axon07.channelbox.system.TvRemoteLink.KEY_VOLUME_UP
-                    "down" -> io.github.axon07.channelbox.system.TvRemoteLink.KEY_VOLUME_DOWN
-                    "mute" -> io.github.axon07.channelbox.system.TvRemoteLink.KEY_VOLUME_MUTE
-                    else -> return@runBlocking error("no key")
-                }
-                try {
-                    tvLink.press(key)
-                    kotlinx.coroutines.delay(350) // the TV reports the new level right after
-                    volumeJson()
-                } catch (e: Exception) {
-                    if (!tvLink.paired) error("not paired") else error(tr("The TV didn't answer – try again"))
-                }
-            }
-            // Pairing: without a code, the TV shows one; with the code typed on the phone, finish.
-            "tvpair" -> try {
-                val code = params["code"]
-                if (code == null) {
-                    tvLink.startPairing()
-                    JSONObject().put("ok", true).toString()
-                } else if (tvLink.finishPairing(code)) volumeJson()
-                else error(tr("Wrong code – check the code on the TV"))
-            } catch (e: Exception) {
-                error(tr("Couldn't reach the TV remote service – try again"))
-            }
-            "tvunpair" -> {
-                tvLink.unpair()
-                volumeJson()
+                val key = params["key"]
+                if (key !in setOf("up", "down", "mute")) return@runBlocking error("no key")
+                volumeJson(volume.press(key!!))
             }
             "play" -> {
                 val id = params["id"] ?: return@runBlocking error("no id")

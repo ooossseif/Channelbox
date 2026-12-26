@@ -9,7 +9,7 @@ plugins {
 
 // Release builds get their version from the git tag (see .github/workflows/release.yml):
 //   ./gradlew assembleRelease -PappVersionName=0.2.0   ->  versionName 0.2.0, versionCode 200
-val appVersionName = (findProperty("appVersionName") as String?)?.removePrefix("v") ?: "0.1.0"
+val appVersionName = (findProperty("appVersionName") as String?)?.removePrefix("v") ?: "0.12.1" // CI test builds: must not be older than the installed app
 val appVersionCode = appVersionName.split('.', '-').take(3).map { it.toIntOrNull() ?: 0 }
     .let { (it + listOf(0, 0, 0)).take(3) }
     .let { (major, minor, patch) -> major * 10_000 + minor * 100 + patch }

@@ -2135,7 +2135,39 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Viewer profiles (phone remote). */
     val profiles = c.profiles
-    private val remoteApi = RemoteApi(this, repo, profiles, c.tvLink) { cmd -> remoteQueue.trySend(cmd) }
+
+    /** Volume buttons on the phone page: the box's volume, or this app's sound when the box ignores it. */
+    private val volumeControl = io.github.axon07.channelbox.system.VolumeControl(
+        box = object : io.github.axon07.channelbox.system.VolumeControl.Box {
+            private val stream = android.media.AudioManager.STREAM_MUSIC
+            private val audio = app.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+            private var mutedOld = false // Android 5 can't tell
+            override val level get() = audio.getStreamVolume(stream)
+            override val max get() = audio.getStreamMaxVolume(stream)
+            override val muted get() = if (android.os.Build.VERSION.SDK_INT >= 23) audio.isStreamMute(stream) else mutedOld
+            override fun step(up: Boolean) = audio.adjustStreamVolume(
+                stream,
+                if (up) android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER,
+                android.media.AudioManager.FLAG_SHOW_UI,
+            )
+            override fun toggleMute() {
+                if (android.os.Build.VERSION.SDK_INT >= 23) {
+                    audio.adjustStreamVolume(
+                        stream, android.media.AudioManager.ADJUST_TOGGLE_MUTE, android.media.AudioManager.FLAG_SHOW_UI,
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    audio.setStreamMute(stream, !mutedOld)
+                    mutedOld = !mutedOld
+                }
+            }
+        },
+        app = object : io.github.axon07.channelbox.system.VolumeControl.App {
+            override suspend fun set(volume: Float) =
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { player.exo.volume = volume }
+        },
+    )
+    private val remoteApi = RemoteApi(this, repo, profiles, volumeControl) { cmd -> remoteQueue.trySend(cmd) }
     val remote = c.remote.also { it.api = remoteApi }
 
     /** Adds the free guides for the Lebanese, MBC and Nat Geo channels once (removable in Settings). */
