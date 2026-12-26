@@ -16,7 +16,17 @@ import java.security.SecureRandom
 class ProfileStore(context: Context) {
 
     data class Profile(val id: String, val name: String, val color: String, val photo: Boolean, val photoTime: Long)
-    data class Progress(val id: String, val showId: String?, val position: Long, val duration: Long, val updated: Long)
+    /**
+     * [key]: the same movie or episode on any provider ("title" or "show title|season|episode",
+     * normalised), so another TV with a different provider can find it.
+     */
+    data class Progress(
+        val id: String, val showId: String?, val position: Long, val duration: Long, val updated: Long,
+        val key: String? = null,
+    )
+
+    /** Called after every change (multi-TV sync sends it to the other TVs). */
+    @Volatile var onChange: (() -> Unit)? = null
 
     private val dir = File(context.filesDir, "profiles").apply { mkdirs() }
     private val file = File(dir, "profiles.json")
@@ -26,6 +36,10 @@ class ProfileStore(context: Context) {
     private val progress = HashMap<String, HashMap<String, Progress>>()
     private val watched = HashMap<String, LinkedHashSet<String>>()
     private val recent = HashMap<String, ArrayList<String>>()
+    /** Profiles deleted here (multi-TV sync). */
+    private val deleted = LinkedHashSet<String>()
+    /** When names, colours, photos or the list last changed here (multi-TV sync: the newest wins). */
+    private var metaTime = 0L
 
     init {
         runCatching { if (file.exists()) read(JSONObject(file.readText())) }
@@ -51,6 +65,7 @@ class ProfileStore(context: Context) {
             if (profiles.size >= MAX) return null
             Profile(newId(), clean, col, photo = false, photoTime = 0).also { profiles += it }
         }
+        metaTime = System.currentTimeMillis()
         write()
         return p
     }
@@ -59,6 +74,8 @@ class ProfileStore(context: Context) {
         profiles.removeAll { it.id == id }
         progress.remove(id); watched.remove(id); recent.remove(id)
         photoFile(id).delete()
+        deleted += id // so the other TVs remove it too instead of bringing it back
+        metaTime = System.currentTimeMillis()
         write()
     }
 
@@ -80,7 +97,8 @@ class ProfileStore(context: Context) {
         val i = profiles.indexOfFirst { it.id == id }
         if (i >= 0) {
             photoFile(id).delete()
-            profiles[i] = profiles[i].copy(photo = false, photoTime = 0)
+            // The time stays, so another TV (multi-TV sync) knows the photo was removed, not missing.
+            profiles[i] = profiles[i].copy(photo = false, photoTime = System.currentTimeMillis())
             write()
         }
     }
@@ -98,14 +116,14 @@ class ProfileStore(context: Context) {
         progress[profile]?.values?.filter { it.showId == showId }?.maxByOrNull { it.updated }
     }
 
-    fun saveProgress(profile: String, itemId: String, showId: String?, position: Long, duration: Long) {
+    fun saveProgress(profile: String, itemId: String, showId: String?, position: Long, duration: Long, key: String? = null) {
         synchronized(lock) {
             if (duration > 0 && position >= duration * 0.95) {
                 progress[profile]?.remove(itemId)
                 watched.getOrPut(profile) { LinkedHashSet() }.add(itemId)
             } else if (position > 30_000) {
                 progress.getOrPut(profile) { HashMap() }[itemId] =
-                    Progress(itemId, showId, position, duration, System.currentTimeMillis())
+                    Progress(itemId, showId, position, duration, System.currentTimeMillis(), key)
             } else return
             trim(profile)
             write()
@@ -116,10 +134,10 @@ class ProfileStore(context: Context) {
      * Keeps a show in "Continue watching" when its next episode starts (or is about to): a resume
      * point at the very start, unless the episode already has one.
      */
-    fun markStarted(profile: String, itemId: String, showId: String?) = synchronized(lock) {
+    fun markStarted(profile: String, itemId: String, showId: String?, key: String? = null) = synchronized(lock) {
         val map = progress.getOrPut(profile) { HashMap() }
         if (itemId !in map) {
-            map[itemId] = Progress(itemId, showId, 0L, 0L, System.currentTimeMillis())
+            map[itemId] = Progress(itemId, showId, 0L, 0L, System.currentTimeMillis(), key)
             trim(profile)
             write()
         }
@@ -163,7 +181,7 @@ class ProfileStore(context: Context) {
     }
 
     fun importJson(o: JSONObject) = synchronized(lock) {
-        profiles.clear(); progress.clear(); watched.clear(); recent.clear()
+        profiles.clear(); progress.clear(); watched.clear(); recent.clear(); deleted.clear()
         dir.listFiles()?.filter { it.name.endsWith(".jpg") }?.forEach { it.delete() }
         read(o)
         o.optJSONObject("photos")?.let { photos ->
@@ -177,6 +195,14 @@ class ProfileStore(context: Context) {
     // ---- File -----------------------------------------------------------------------------------
 
     private fun read(o: JSONObject) {
+        val p = parse(o)
+        profiles += p.profiles; progress += p.progress; watched += p.watched; recent += p.recent
+        o.optJSONArray("deleted")?.let { a -> for (i in 0 until a.length()) deleted += a.optString(i) }
+        metaTime = o.optLong("meta")
+    }
+
+    private fun parseInto(o: JSONObject, profiles: ArrayList<Profile>, progress: HashMap<String, HashMap<String, Progress>>,
+                          watched: HashMap<String, LinkedHashSet<String>>, recent: HashMap<String, ArrayList<String>>) {
         o.optJSONArray("profiles")?.let { a ->
             for (i in 0 until a.length()) {
                 val p = a.optJSONObject(i) ?: continue
@@ -193,7 +219,8 @@ class ProfileStore(context: Context) {
                     val e = a.optJSONObject(i) ?: continue
                     val id = e.optString("id").takeIf { it.isNotEmpty() } ?: continue
                     m[id] = Progress(id, e.optString("showId").takeIf { it.isNotEmpty() },
-                        e.optLong("position"), e.optLong("duration"), e.optLong("updated"))
+                        e.optLong("position"), e.optLong("duration"), e.optLong("updated"),
+                        e.optString("k").takeIf { it.isNotEmpty() })
                 }
                 progress[pid] = m
             }
@@ -224,13 +251,15 @@ class ProfileStore(context: Context) {
                 put(pid, JSONArray().apply {
                     m.values.forEach { e ->
                         put(JSONObject().put("id", e.id).put("showId", e.showId ?: "").put("position", e.position)
-                            .put("duration", e.duration).put("updated", e.updated))
+                            .put("duration", e.duration).put("updated", e.updated).apply { e.key?.let { put("k", it) } })
                     }
                 })
             }
         })
         .put("watched", JSONObject().apply { watched.forEach { (pid, s) -> put(pid, JSONArray(s.toList())) } })
         .put("recent", JSONObject().apply { recent.forEach { (pid, l) -> put(pid, JSONArray(l)) } })
+        .put("deleted", JSONArray(deleted.toList().takeLast(50)))
+        .put("meta", metaTime)
 
     private fun write() {
         runCatching {
@@ -238,6 +267,95 @@ class ProfileStore(context: Context) {
             tmp.writeText(toJson().toString())
             if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
         }
+        if (!merging) onChange?.invoke()
+    }
+
+    // ---- multi-TV sync -------------------------------------------------------------------------
+
+    private var merging = false
+
+    /** Profiles (without photos), resume points and watched lists, for another TV. */
+    fun syncExport(): JSONObject = synchronized(lock) { toJson().apply { remove("recent") } }
+
+    /**
+     * Takes another TV's [o]: new profiles are added, its names and colours win when it changed
+     * them last, the newer resume point wins, watched lists are joined.
+     * [local] turns the other TV's movie/episode into this TV's (id, show id), or null when this
+     * provider doesn't have it. Returns the profiles whose photo is newer there.
+     */
+    fun syncMerge(o: JSONObject, local: (Progress) -> Pair<String, String?>?): List<String> = synchronized(lock) {
+        val other = parse(o)
+        val peerEdited = o.optLong("meta") > metaTime
+        if (peerEdited) metaTime = o.optLong("meta")
+        val photos = ArrayList<String>()
+        o.optJSONArray("deleted")?.let { a ->
+            for (k in 0 until a.length()) {
+                val id = a.optString(k)
+                if (profiles.removeAll { it.id == id }) {
+                    progress.remove(id); watched.remove(id); recent.remove(id); photoFile(id).delete()
+                }
+                deleted += id
+            }
+        }
+        other.profiles.forEach { rp ->
+            if (rp.id in deleted) return@forEach
+            val i = profiles.indexOfFirst { it.id == rp.id }
+            if (i < 0) {
+                if (profiles.size < MAX) { profiles += rp.copy(photo = false, photoTime = 0); if (rp.photo) photos += rp.id }
+            } else {
+                val lp = profiles[i]
+                if (peerEdited) profiles[i] = lp.copy(name = rp.name, color = rp.color)
+                if (rp.photo && rp.photoTime > lp.photoTime) photos += rp.id
+                if (!rp.photo && lp.photo && rp.photoTime > lp.photoTime) {
+                    photoFile(lp.id).delete(); profiles[i] = profiles[i].copy(photo = false, photoTime = rp.photoTime)
+                }
+            }
+        }
+        val known = profiles.map { it.id }.toSet()
+        other.progress.forEach { (pid, entries) ->
+            if (pid !in known) return@forEach
+            val mine = progress.getOrPut(pid) { HashMap() }
+            val seen = watched.getOrPut(pid) { LinkedHashSet() }
+            entries.values.forEach { e ->
+                val (id, show) = local(e) ?: return@forEach
+                if (id in seen && e.position > 0) return@forEach
+                val cur = mine[id] ?: mine.values.firstOrNull { e.key != null && it.key == e.key }
+                if (cur == null || e.updated > cur.updated) {
+                    cur?.let { mine.remove(it.id) }
+                    mine[id] = e.copy(id = id, showId = show)
+                }
+            }
+        }
+        other.watched.forEach { (pid, ids) ->
+            if (pid !in known) return@forEach
+            val seen = watched.getOrPut(pid) { LinkedHashSet() }
+            ids.forEach { rid ->
+                if (seen.add(rid)) progress[pid]?.remove(rid)
+            }
+        }
+        known.forEach { trim(it) }
+        merging = true
+        try { write() } finally { merging = false }
+        photos
+    }
+
+    /** Saves a profile photo that came from another TV (keeping its time). */
+    fun syncPhoto(id: String, jpeg: ByteArray, time: Long) = synchronized(lock) {
+        val i = profiles.indexOfFirst { it.id == id }
+        if (i < 0 || jpeg.size > MAX_PHOTO) return@synchronized
+        photoFile(id).writeBytes(jpeg)
+        profiles[i] = profiles[i].copy(photo = true, photoTime = time)
+        merging = true
+        try { write() } finally { merging = false }
+    }
+
+    private fun parse(o: JSONObject): Parsed = Parsed().also { parseInto(o, it.profiles, it.progress, it.watched, it.recent) }
+
+    private class Parsed {
+        val profiles = ArrayList<Profile>()
+        val progress = HashMap<String, HashMap<String, Progress>>()
+        val watched = HashMap<String, LinkedHashSet<String>>()
+        val recent = HashMap<String, ArrayList<String>>()
     }
 
     private fun newId(): String {

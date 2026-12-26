@@ -29,6 +29,13 @@ class RemoteServer(private val context: Context, private val profiles: ProfileSt
         fun post(name: String, params: Map<String, String>): String?
     }
 
+    /** Requests from the other TVs (multi-TV sync); null answers "forbidden". */
+    fun interface SyncHandler {
+        fun handle(op: String, params: Map<String, String>, from: String): String?
+    }
+
+    @Volatile var sync: SyncHandler? = null
+
     /** The full remote, attached while Channelbox's screen exists; null = only wake the app. */
     @Volatile var api: Api? = null
 
@@ -57,11 +64,23 @@ class RemoteServer(private val context: Context, private val profiles: ProfileSt
             ?: return
         server = ss
         port = ss.localPort
-        thread(name = "phone-remote-mdns", isDaemon = true) { startMdns() }
+        // At most 4 phones' requests at once on 4 reused threads (a thread costs ~0.5–1 MB): enough for
+        // a family, and a flood can't make the box start hundreds of them.
+        val pool = java.util.concurrent.ThreadPoolExecutor(
+            WORKERS, WORKERS, 30, java.util.concurrent.TimeUnit.SECONDS,
+            java.util.concurrent.ArrayBlockingQueue(32),
+            { r -> Thread(r, "phone-remote-worker").apply { isDaemon = true } },
+            java.util.concurrent.ThreadPoolExecutor.AbortPolicy(),
+        )
+        pool.allowCoreThreadTimeOut(true) // idle → no threads at all
+        workers = pool
         thread(name = "phone-remote", isDaemon = true) {
             while (!ss.isClosed) {
                 val socket = runCatching { ss.accept() }.getOrNull() ?: break
-                thread(isDaemon = true) { runCatching { handle(socket) }; runCatching { socket.close() } }
+                val accepted = runCatching {
+                    pool.execute { runCatching { handle(socket) }; runCatching { socket.close() } }
+                }.isSuccess
+                if (!accepted) runCatching { socket.close() } // too busy: refuse instead of piling up
             }
         }
     }
@@ -70,31 +89,11 @@ class RemoteServer(private val context: Context, private val profiles: ProfileSt
         runCatching { server?.close() }
         server = null
         port = 0
-        runCatching { mdns?.close() }
-        mdns = null
-        runCatching { multicastLock?.release() }
-        multicastLock = null
+        workers?.shutdownNow()
+        workers = null
     }
 
-    // ---- channelbox.local ----------------------------------------------------------------------
-
-    @Volatile private var mdns: javax.jmdns.JmDNS? = null
-    @Volatile private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
-
-    /** The same page as [address] under a name that survives a new IP address (most phones). */
-    val nameAddress: String? get() = if (mdns != null && port != 0) "http://$HOST.local:$port/$token/" else null
-
-    /** Answers "channelbox.local" on the home network, so a phone can find the box by name. */
-    private fun startMdns() {
-        runCatching {
-            val ip = PhoneLink.lanAddress() ?: return
-            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
-            multicastLock = wifi?.createMulticastLock("channelbox-remote")?.apply { setReferenceCounted(false); acquire() }
-            val jm = javax.jmdns.JmDNS.create(ip, HOST)
-            jm.registerService(javax.jmdns.ServiceInfo.create("_http._tcp.local.", "Channelbox", port, "path=/$token/"))
-            mdns = jm
-        }
-    }
+    @Volatile private var workers: java.util.concurrent.ThreadPoolExecutor? = null
 
     /** Brings Channelbox to the front (it may be behind the home screen). */
     fun bringToFront() {
@@ -106,17 +105,19 @@ class RemoteServer(private val context: Context, private val profiles: ProfileSt
     }
 
     private fun handle(socket: Socket) {
-        socket.soTimeout = 15_000
+        // A phone that stays connected but quiet gives its worker back after 5 s.
+        socket.soTimeout = 5_000
         val from = socket.inetAddress
         if (!(from.isSiteLocalAddress || from.isLoopbackAddress || from.isLinkLocalAddress)) return
         val input = BufferedInputStream(socket.getInputStream())
         val out = socket.getOutputStream()
         // Keep the connection open for the next request: phones (iPhones most) wait less that way.
-        repeat(200) { if (!handleOne(input, out)) return }
+        val fromIp = from.hostAddress.orEmpty()
+        repeat(200) { if (!handleOne(input, out, fromIp)) return }
     }
 
     /** One request; false when the connection should close. */
-    private fun handleOne(input: InputStream, out: OutputStream): Boolean {
+    private fun handleOne(input: InputStream, out: OutputStream, from: String): Boolean {
         val requestLine = readLine(input) ?: return false
         val parts = requestLine.split(' ')
         if (parts.size < 2) return false
@@ -148,6 +149,15 @@ class RemoteServer(private val context: Context, private val profiles: ProfileSt
                 read += n
             }
             body = b
+        }
+        // Another Channelbox TV (multi-TV sync): its own shared secret, no page token.
+        if (path.startsWith("/sync/") && method == "POST") {
+            val params = HashMap(query)
+            if (body != null) params.putAll(parseQuery(String(body, Charsets.UTF_8)))
+            val json = sync?.let { h -> runCatching { h.handle(path.removePrefix("/sync/"), params, from) }.getOrNull() }
+            if (json == null) respond(out, "403 Forbidden", "application/json", "{\"error\":\"no\"}".toByteArray(), close)
+            else respond(out, "200 OK", "application/json; charset=utf-8", json.toByteArray(), close)
+            return !close
         }
         val prefix = "/$token"
         if (path != prefix && !path.startsWith("$prefix/")) {
@@ -229,7 +239,8 @@ class RemoteServer(private val context: Context, private val profiles: ProfileSt
     companion object {
         /** Fixed, so the phone's home-screen icon keeps working after a restart. */
         const val PORT = 8765
-        const val HOST = "channelbox"
+        /** Requests served at the same time. */
+        private const val WORKERS = 4
         private const val MAX_BODY = 700_000
 
         fun quote(s: String): String = org.json.JSONObject.quote(s)

@@ -402,7 +402,7 @@ private fun PlaylistSettings(
     SettingCard(
         title = "Phone remote",
         description = (remoteAddress ?: tr("Connect the box to Wi-Fi first")) +
-            (vm.remote.nameAddress?.let { "  ·  $it" } ?: "") + "\n" +
+            "\n" +
             tr("Open it on your phone (same Wi-Fi) to send shows, movies and channels to the TV. Press OK for a QR code"),
         onClick = { showRemoteQr = !showRemoteQr },
     )
@@ -422,6 +422,32 @@ private fun PlaylistSettings(
             )
         }
     }
+    val dl = vm.downloads
+    val dlItems = remember { dl.all() }
+    SettingCard(
+        title = "Downloads (USB stick)",
+        description = if (dl.folder() == null) tr("Plug a USB stick into the box first") + "\n" +
+            tr("Then choose movies and episodes to download on the phone remote")
+        else tr("{} ready · {} waiting").replace("{}", "\u0000").let { f ->
+            val ready = dlItems.count { it.state == io.github.axon07.channelbox.data.Downloads.State.DONE }
+            val waiting = dlItems.count { it.state == io.github.axon07.channelbox.data.Downloads.State.QUEUED }
+            f.replaceFirst("\u0000", ready.toString()).replaceFirst("\u0000", waiting.toString())
+        } + "\n" + tr("Choose movies and episodes to download on the phone remote"),
+        onClick = { },
+    )
+    SettingCard(
+        title = "Link TVs",
+        description = vm.sync.peers().let { peers ->
+            if (peers.isEmpty()) tr("Off. Profiles and progress follow each person to another TV in the home")
+            else tr("Linked with: {}").replace("{}", peers.joinToString(", ") { it.name })
+        },
+        onClick = { vm.syncStep.value = SyncStep.Menu },
+    )
+    SettingCard(
+        title = "Welcome tour",
+        description = "How to move around, favourites, movies & shows and the phone remote",
+        onClick = { vm.openTour() },
+    )
     SettingCard(
         title = "Back up data",
         description = "Save playlists, settings, favourites and channel changes to a file. It includes your logins – keep it private",
@@ -510,6 +536,12 @@ private fun EpgSettings(
         description = "Off makes very big guides load faster and use less space",
         toggle = settings.storeDescriptions,
         onClick = { vm.setStoreDescriptions(!settings.storeDescriptions) },
+    )
+    SettingCard(
+        title = "TV guide for favourites only",
+        description = "Much lighter on memory and space. Takes effect at the next guide update",
+        toggle = settings.guideFavouritesOnly,
+        onClick = { vm.setGuideFavouritesOnly(!settings.guideFavouritesOnly) },
     )
 
     SectionLabel("Update options")

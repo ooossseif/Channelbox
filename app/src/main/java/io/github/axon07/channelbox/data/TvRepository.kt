@@ -5,6 +5,7 @@ import android.util.Xml
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -336,8 +337,21 @@ class TvRepository(
                             }
                         }
                     } else if (p.type == SourceType.XTREAM) {
-                        val login = XtreamClient.Login(p.xtServer, p.xtUser, p.xtPass)
-                        val playlist = XtreamClient(http).load(login)
+                        var login = XtreamClient.Login(p.xtServer, p.xtUser, p.xtPass)
+                        val playlist = try {
+                            XtreamClient(http).load(login)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // "https://host:8080" is a common typo: that port speaks plain http. Try it once
+                            // and keep the address that works.
+                            val plain = plainHttpFallback(p.xtServer, e) ?: throw e
+                            val fixed = XtreamClient.Login(plain, p.xtUser, p.xtPass)
+                            XtreamClient(http).load(fixed).also {
+                                login = fixed
+                                settings.savePlaylist(p.copy(xtServer = plain))
+                            }
+                        }
                         playlist.channels.forEach { lineup.add(p.id, it) }
                         live = playlist.channels.size
                         // Like TiviMate: the server's xmltv.php guide only.
@@ -696,6 +710,12 @@ class TvRepository(
         channels: List<ChannelEntity>,
         tvgNames: Map<String, String>,
     ): Int {
+        // Most people watch a few dozen channels: a guide for those only is a fraction of the memory,
+        // storage and loading time of a guide for thousands.
+        val channels = if (!settings.current().guideFavouritesOnly) channels else {
+            val favs = db.channels().observeFavorites().first().toHashSet()
+            channels.filter { it.id in favs }.ifEmpty { channels }
+        }
         val matcher = EpgMatcher(
             channels.map { ch -> EpgMatcher.Candidate(ch.id, ch.epgId, listOfNotNull(tvgNames[ch.id], ch.name) + KnownGuides.extraNames(ch.name)) }
         )
@@ -887,3 +907,22 @@ internal object XtreamGuide {
     fun isUrl(url: String) = url.startsWith(SCHEME)
     fun playlist(url: String) = url.removePrefix(SCHEME)
 }
+
+/**
+ * The http address to try when an https address on a port other than 443 failed with a TLS error
+ * (the server answered in plain http), else null.
+ */
+private fun plainHttpFallback(server: String, error: Throwable): String? {
+    val s = server.trim()
+    if (!s.startsWith("https://", ignoreCase = true)) return null
+    val port = runCatching { java.net.URI(s).port }.getOrDefault(-1)
+    if (port == -1 || port == 443) return null
+    var e: Throwable? = error
+    while (e != null) {
+        if (e is javax.net.ssl.SSLException || e.message?.contains("TLS", ignoreCase = true) == true ||
+            e.message?.contains("SSL", ignoreCase = true) == true) return "http://" + s.substring(8)
+        e = e.cause
+    }
+    return null
+}
+

@@ -83,11 +83,12 @@ class App : Application(), ImageLoaderFactory {
             .respectCacheHeaders(false)
             // Pictures without transparency use half the memory (cheap boxes have very little).
             .allowRgb565(true)
-            .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.2).build() }
+            .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.15).build() } // posters & logos in RAM
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("images"))
-                    .maxSizeBytes(200L * 1024 * 1024)
+                    // Logos and posters already seen; 50 MB holds thousands and leaves room on 8 GB boxes.
+                    .maxSizeBytes(50L * 1024 * 1024)
                     .build()
             }
             .build()
@@ -107,12 +108,22 @@ class AppContainer(context: Context, val settings: SettingsStore, val startupNet
     /** Viewer profiles for the phone remote. */
     val profiles = io.github.axon07.channelbox.system.ProfileStore(context)
     val backup = io.github.axon07.channelbox.data.Backup(context, database, settings, profiles)
+    /** Movies and episodes saved to a USB stick. */
+    val downloads = io.github.axon07.channelbox.data.Downloads(context, http)
 
     /**
      * The phone remote's web server. It runs as long as the app does; the screen attaches the full
      * remote while it's open, and otherwise a request just brings Channelbox to the front.
      */
     val remote = io.github.axon07.channelbox.system.RemoteServer(context.applicationContext, profiles).also { it.start() }
+
+    /** Multi-TV sync of profiles and progress (off until two TVs are linked). */
+    val sync = io.github.axon07.channelbox.system.TvSync(context.applicationContext, profiles, remote, http).also { it.start() }
+
+    /** TV volume through the box's Android TV Remote Service (paired once from the phone page). */
+    val tvLink = io.github.axon07.channelbox.system.TvRemoteLink(context.filesDir.resolve("tvremote")) {
+        listOfNotNull("127.0.0.1", io.github.axon07.channelbox.system.PhoneLink.lanAddress()?.hostAddress).distinct()
+    }
 }
 
 val Context.container: AppContainer get() = (applicationContext as App).container

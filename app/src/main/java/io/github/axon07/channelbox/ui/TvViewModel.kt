@@ -1086,6 +1086,39 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     fun setGuideWithPlaylists(on: Boolean) = viewModelScope.launch { c.settings.setGuideWithPlaylists(on) }
 
     fun setStoreDescriptions(on: Boolean) = viewModelScope.launch { c.settings.setStoreDescriptions(on) }
+    /** Movies and episodes saved to a USB stick. */
+    val downloads get() = c.downloads
+
+    /** Multi-TV sync. */
+    val sync get() = c.sync
+    /** The "Link TVs" dialog's step, or null when closed. */
+    val syncStep = kotlinx.coroutines.flow.MutableStateFlow<SyncStep?>(null)
+    fun syncShowCode() { syncStep.value = SyncStep.Code(c.sync.newCode()) }
+    fun syncUnlink() {
+        c.sync.unlinkAll()
+        syncStep.value = SyncStep.Result(tr("This TV is no longer linked"))
+    }
+    fun syncJoin(code: String) {
+        syncStep.value = SyncStep.Searching
+        viewModelScope.launch {
+            val name = runCatching { c.sync.join(code) }.getOrNull()
+            if (syncStep.value != SyncStep.Searching) return@launch // cancelled
+            syncStep.value = SyncStep.Result(
+                if (name != null) tr("Linked with {}").replace("{}", name)
+                else tr("Didn't find it. Check the code and that both TVs are on the same Wi-Fi")
+            )
+        }
+    }
+
+    /** The welcome tour is open (first run, or opened again from Settings). */
+    val tourOpen = kotlinx.coroutines.flow.MutableStateFlow(false)
+    fun openTour() { tourOpen.value = true }
+    fun closeTour() {
+        tourOpen.value = false
+        Tour.markSeen(getApplication())
+    }
+
+    fun setGuideFavouritesOnly(on: Boolean) = viewModelScope.launch { c.settings.setGuideFavouritesOnly(on) }
 
     /** Playlist → TV guide sources: tick or untick a source for this playlist. */
     fun assignEpgSource(sourceId: String, playlistId: String, on: Boolean) = viewModelScope.launch {
@@ -1396,7 +1429,11 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         }
         profileShow = showId ?: item.id
         playingVod = item to showId
-        player.playOnDemand(StreamSpec(url, StreamSpecs.decodeHeaders(item.headers), null, null), startAt)
+        // Saved on the USB stick: play the file (works without the internet, and uses no connection).
+        val saved = c.downloads.fileFor(item.id)
+        val spec = if (saved != null) StreamSpec(android.net.Uri.fromFile(saved).toString(), emptyMap(), null, null)
+        else StreamSpec(url, StreamSpecs.decodeHeaders(item.headers), null, null)
+        player.playOnDemand(spec, startAt)
         // An episode keeps its show in "Continue watching" from the first second.
         if (showId != null) markStarted(item, showId)
         // Save how far you got every 30 seconds, not only when you stop (power cuts, the box sleeping).
@@ -1412,11 +1449,36 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
 
     private var progressJob: kotlinx.coroutines.Job? = null
 
+    /** How another TV with another provider finds this movie/episode (multi-TV sync). */
+    private suspend fun syncKey(item: VodEntity, showId: String?): String {
+        val show = showId?.let { repo.vod.byId(it) }
+        return io.github.axon07.channelbox.system.TvSync.key(item.title, show?.title, item.season, item.episode)
+    }
+
+    /** This TV's movie/episode for another TV's resume point (same provider: same id). */
+    private suspend fun resolveSynced(e: io.github.axon07.channelbox.system.ProfileStore.Progress): Pair<String, String?>? {
+        val sync = io.github.axon07.channelbox.system.TvSync.Companion
+        // A short, spelling-proof search word: the longest word without its last letter.
+        fun word(t: String) = sync.clean(t).split(' ').maxByOrNull { it.length }.orEmpty().let { if (it.length > 3) it.dropLast(1) else it }
+        if (e.showId == null) {
+            repo.vod.byId(e.id)?.let { return it.id to null }
+            val title = e.key ?: return null
+            val n = sync.norm(title)
+            return repo.vod.search(VodKind.MOVIE, word(title), 50).firstOrNull { sync.norm(it.title) == n }?.let { it.id to null }
+        }
+        repo.vod.byId(e.showId)?.let { return e.id to it.id } // same provider
+        val (title, season, episode) = sync.episodeOf(e.key) ?: return null
+        val n = sync.norm(title)
+        val show = repo.vod.search(VodKind.SERIES, word(title), 50).firstOrNull { sync.norm(it.title) == n } ?: return null
+        val ep = episodes(show).firstOrNull { it.season == season && it.episode == episode } ?: return null
+        return ep.id to show.id
+    }
+
     /** A resume point at the start of [item] (an episode of [showId]) for whoever is watching. */
     fun markStarted(item: VodEntity, showId: String) {
         val prof = vodProfile
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            if (prof != null) profiles.markStarted(prof, item.id, showId)
+            if (prof != null) profiles.markStarted(prof, item.id, showId, syncKey(item, showId))
             else if (repo.vod.progress(item.id) == null)
                 repo.saveProgress(VodProgressEntity(item.id, 0L, 0L, System.currentTimeMillis(), showId))
         }
@@ -1430,7 +1492,9 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         val dur = exo.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0 } ?: 0L
         val prof = vodProfile
         if (prof != null) {
-            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { profiles.saveProgress(prof, item.id, showId, pos, dur) }
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                profiles.saveProgress(prof, item.id, showId, pos, dur, syncKey(item, showId))
+            }
             return
         }
         if (dur > 0 && pos >= dur * 0.95) {
@@ -1438,6 +1502,8 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
                 profiles.markWatched(io.github.axon07.channelbox.system.ProfileStore.TV, item.id)
             }
         }
+        // Watched to the end: a saved copy isn't needed any more (when that option is on).
+        if (dur > 0 && pos >= dur * 0.95 && !player.exo.isPlaying) c.downloads.watched(item.id)
         viewModelScope.launch {
             when {
                 dur > 0 && pos >= dur * 0.95 -> repo.clearProgress(item.id)
@@ -1475,6 +1541,23 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        c.sync.resolver = { e -> resolveSynced(e) }
+        // Downloads wait while anything plays or records (one connection on most accounts), and
+        // carry on 20 seconds after it stops.
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(player.status, recordings) { st, recs ->
+                (st is io.github.axon07.channelbox.player.PlayerStatus.Buffering ||
+                    st is io.github.axon07.channelbox.player.PlayerStatus.Playing) ||
+                    recs.any { it.status == io.github.axon07.channelbox.data.RecStatus.RECORDING }
+            }.collectLatest { busy ->
+                if (busy) c.downloads.busy = true
+                else {
+                    kotlinx.coroutines.delay(20_000)
+                    c.downloads.busy = false
+                    if (c.downloads.hasWork()) io.github.axon07.channelbox.system.DownloadWorker.enqueue(getApplication())
+                }
+            }
+        }
         // The group being watched was hidden, renamed or removed: go back to All channels instead of
         // leaving the guide on an empty group ("No channels in this group").
         viewModelScope.launch {
@@ -2037,6 +2120,8 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     fun onBackground() = player.stop()
 
     override fun onCleared() {
+        c.sync.resolver = null
+        c.downloads.busy = false // the screen (and its player) is gone
         if (remote.api === remoteApi) remote.api = null
         player.release()
     }
@@ -2050,7 +2135,7 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Viewer profiles (phone remote). */
     val profiles = c.profiles
-    private val remoteApi = RemoteApi(this, repo, profiles) { cmd -> remoteQueue.trySend(cmd) }
+    private val remoteApi = RemoteApi(this, repo, profiles, c.tvLink) { cmd -> remoteQueue.trySend(cmd) }
     val remote = c.remote.also { it.api = remoteApi }
 
     /** Adds the free guides for the Lebanese, MBC and Nat Geo channels once (removable in Settings). */

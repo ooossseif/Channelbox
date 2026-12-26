@@ -31,8 +31,17 @@ class RemoteApi(
     private val vm: TvViewModel,
     private val repo: TvRepository,
     private val profiles: ProfileStore,
+    private val tvLink: io.github.axon07.channelbox.system.TvRemoteLink,
     private val send: (RemoteCommand) -> Unit,
 ) : RemoteServer.Api {
+
+    /** The TV's volume as the page shows it. */
+    private fun volumeJson(): String {
+        val v = tvLink.volume
+        return JSONObject().put("paired", tvLink.paired).apply {
+            if (v != null) put("level", v.level).put("max", v.max).put("muted", v.muted)
+        }.toString()
+    }
 
     /** Episodes fetched for the page (Xtream episodes aren't stored), so a tap can play them. */
     private val episodeCache = ConcurrentHashMap<String, Pair<VodEntity, VodEntity>>()
@@ -65,6 +74,12 @@ class RemoteApi(
                 JSONArray().apply { items.forEach { put(item(it)) } }.toString()
             }
             "episodes" -> episodesJson(params["id"], p)
+            "volume" -> volumeJson()
+            "downloads" -> vm.downloads.json().toString()
+            // The other linked TVs' pages ("which TV?").
+            "tvs" -> JSONArray().apply {
+                vm.sync.pages().forEach { (n, url) -> put(JSONObject().put("name", n).put("url", url)) }
+            }.toString()
             "groups" -> JSONArray().apply {
                 vm.allChannels.value.groupingBy { it.groupTitle }.eachCount()
                     .forEach { (g, n) -> put(JSONObject().put("name", g).put("count", n)) }
@@ -114,6 +129,36 @@ class RemoteApi(
                 val lang = I18n.language
                 JSONObject().put("lang", lang).put("rtl", lang in setOf("ar", "fa", "ur")).put("t", t).toString()
             }
+            "volume" -> {
+                val key = when (params["key"]) {
+                    "up" -> io.github.axon07.channelbox.system.TvRemoteLink.KEY_VOLUME_UP
+                    "down" -> io.github.axon07.channelbox.system.TvRemoteLink.KEY_VOLUME_DOWN
+                    "mute" -> io.github.axon07.channelbox.system.TvRemoteLink.KEY_VOLUME_MUTE
+                    else -> return@runBlocking error("no key")
+                }
+                try {
+                    tvLink.press(key)
+                    kotlinx.coroutines.delay(350) // the TV reports the new level right after
+                    volumeJson()
+                } catch (e: Exception) {
+                    if (!tvLink.paired) error("not paired") else error(tr("The TV didn't answer – try again"))
+                }
+            }
+            // Pairing: without a code, the TV shows one; with the code typed on the phone, finish.
+            "tvpair" -> try {
+                val code = params["code"]
+                if (code == null) {
+                    tvLink.startPairing()
+                    JSONObject().put("ok", true).toString()
+                } else if (tvLink.finishPairing(code)) volumeJson()
+                else error(tr("Wrong code – check the code on the TV"))
+            } catch (e: Exception) {
+                error(tr("Couldn't reach the TV remote service – try again"))
+            }
+            "tvunpair" -> {
+                tvLink.unpair()
+                volumeJson()
+            }
             "play" -> {
                 val id = params["id"] ?: return@runBlocking error("no id")
                 when (params["type"]) {
@@ -147,6 +192,45 @@ class RemoteApi(
                 }
                 vm.remote.bringToFront()
                 "{\"ok\":true}"
+            }
+            // ---- Downloads to the USB stick ----
+            "download" -> {
+                val d = vm.downloads
+                if (d.folder() == null) return@runBlocking error(tr("Plug a USB stick into the box first"))
+                val id = params["id"] ?: return@runBlocking error("no id")
+                fun label(ep: VodEntity, show: VodEntity) = show.title + " S" + ep.season + " E" + ep.episode
+                var added = 0
+                when (params["type"]) {
+                    "episode" -> {
+                        val (ep, show) = episodeCache[id] ?: return@runBlocking error("open the show again")
+                        if (d.add(ep, show.id, label(ep, show))) added++
+                    }
+                    "next" -> {
+                        // The next episodes from where this person stopped (or the first ones).
+                        val show = repo.vod.byId(id) ?: return@runBlocking error("not found")
+                        val eps = vm.episodes(show)
+                        eps.forEach { episodeCache[it.id] = it to show }
+                        val lastId = if (p == ProfileStore.TV) repo.vod.latestForShow(show.id)?.id
+                        else profiles.latestForShow(p, show.id)?.id
+                        val from = eps.indexOfFirst { it.id == lastId }.coerceAtLeast(0)
+                        val n = (params["n"]?.toIntOrNull() ?: 3).coerceIn(1, 50)
+                        eps.drop(from).take(n).forEach { ep -> if (d.add(ep, show.id, label(ep, show))) added++ }
+                    }
+                    else -> {
+                        val item = repo.vod.byId(id) ?: return@runBlocking error("not found")
+                        if (d.add(item, null, item.title)) added++
+                    }
+                }
+                io.github.axon07.channelbox.system.DownloadWorker.enqueue(vm.getApplication())
+                JSONObject().put("ok", true).put("added", added).toString()
+            }
+            "download_remove" -> { vm.downloads.remove(params["id"].orEmpty()); vm.downloads.json().toString() }
+            "download_settings" -> {
+                params["night"]?.let { vm.downloads.nightOnly = it == "1" }
+                params["deleteWatched"]?.let { vm.downloads.deleteWatched = it == "1" }
+                // A new time window: plan the list again.
+                io.github.axon07.channelbox.system.DownloadWorker.enqueue(vm.getApplication(), replace = true)
+                vm.downloads.json().toString()
             }
             "key" -> {
                 send(RemoteCommand.Key(params["k"].orEmpty()))

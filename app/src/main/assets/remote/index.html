@@ -113,6 +113,21 @@
     padding:28px 0; font-size:34px; }
   .pad button:active, .item:active, .row:active, .ep:active, .sq4 div:active { opacity:.6; }
   .pad .wide { grid-column:span 3; font-size:21px; }
+  .dlbtn { display:block; width:100%; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:14px; padding:12px; font-size:17px; margin:10px 0 4px; }
+  .item .dl { position:absolute; top:6px; inset-inline-end:6px; width:40px; height:40px; border-radius:20px; border:0; background:#000a; color:#fff; font-size:19px; }
+  .dlsum { display:block; width:100%; text-align:start; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:12px; padding:12px; font-size:17px; margin-bottom:12px; }
+  .dlsum small { display:block; color:var(--dim); font-size:14px; margin-top:2px; }
+  .warnbox { background:#3a2a12; color:#ffd28a; border-radius:12px; padding:12px; margin-bottom:12px; font-size:15px; }
+  .tog { display:flex; gap:10px; align-items:center; padding:12px 4px; font-size:16px; }
+  .tog input { width:22px; height:22px; }
+  .vol { max-width:420px; margin:16px auto 4px; text-align:center; }
+  .vol .vt { color:var(--dim); font-size:15px; margin-bottom:10px; }
+  .vol .vrow { display:flex; gap:12px; align-items:center; justify-content:center; }
+  .vol button { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:16px; font-size:24px; min-width:64px; min-height:58px; }
+  .vol .wide { width:100%; font-size:18px; }
+  .vol .vl { min-width:84px; font-size:20px; }
+  .vol input { width:100%; box-sizing:border-box; font-size:26px; letter-spacing:6px; text-align:center; padding:12px; margin-bottom:12px;
+    background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:14px; text-transform:uppercase; }
 
   /* Show page */
   .hero { display:flex; gap:14px; margin-bottom:14px; }
@@ -225,7 +240,13 @@ const KEYS = ["Continue","Series","Movies","Channels","Remote","Continue watchin
   "Can't reach the box","The box may be off, on another Wi-Fi, or its address changed. If it changed, scan the QR code again from Settings → Phone remote on the TV.",
   "Try again","Opening Channelbox on the TV…","Now","Next","▲ ▼ change channel · ⏪ ⏩ 30 seconds","⏹ Stop and back to channels",
   "Photo is too big","Max {} profiles","Write a name","This photo can't be opened. Choose another one or a screenshot of it.",
-  "All groups","Play episode {}","Play S{} · Episode {}"];
+  "All groups","Play episode {}","Play S{} · Episode {}",
+  "Download to watch without internet","The next {} episodes","From where you stopped. It downloads when nobody is watching.",
+  "Added to downloads","Already in downloads","{} ready","{} waiting","Downloads","Plug a USB stick into the box first",
+  "This USB stick is FAT32: files over 4 GB won't fit. Format it as exFAT on a computer.","Ready","Downloading {}%",
+  "Waiting – the TV is playing","Waiting for the night","Waiting","USB stick: {} GB free of {} GB","Download only at night (1–7 am)",
+  "Delete after watching to the end","Play them on the TV as usual: a downloaded one plays from the USB stick, even without internet.",
+  "Open {}","TV volume","Connect TV volume","Once only: the TV shows a code, you type it here","Type the code shown on the TV","Connect"];
 let T = {};
 const t = (k, ...a) => { let s = T[k] || k, i = 0; return s.replace(/\{\}/g, () => a[i++] ?? ''); };
 async function loadLang() {
@@ -323,9 +344,13 @@ function openSheet(html) { $('#sheet').innerHTML = html; document.body.classList
 function closeSheet() { document.body.classList.remove('sheet'); }
 $('#shade').onclick = closeSheet;
 
+let otherTvs = [];
+get('tvs').then(r => { if (Array.isArray(r)) otherTvs = r; }).catch(() => {});
 function menu() {
   const p = me(); if (!p) return pickProfile();
   const items = [['⇄', 'Switch profile', () => { closeSheet(); pickProfile(); }]];
+  // Other linked TVs: open their page (each TV has its own address).
+  otherTvs.forEach(tv => items.push(['📺', t('Open {}', tv.name), () => { location.href = tv.url; }]));
   if (!p.tv) {
     items.push(['✎', 'Edit profile', () => editProfile(p)]);
     items.push(['🖼', 'Change photo', () => { closeSheet(); pickPhoto(p.id); }]);
@@ -445,7 +470,7 @@ function splitTitle(tt, year) {
   return { title: title || String(tt), meta: [...new Set(meta)].join(' · ') };
 }
 const sameKey = s => String(s).toLowerCase().replace(/\(\d{4}\)|\|.*$/g, '').replace(/[^\p{L}\p{N}]/gu, '');
-function cards(items) {
+function cards(items, dl) {
   if (!items.length) return `<div class="empty">${esc(t('Nothing here yet'))}</div>`;
   return '<div class="grid">' + items.map((it, i) => {
     const s = splitTitle(it.title, it.year);
@@ -454,6 +479,7 @@ function cards(items) {
                   : `<div class="ph">${esc(s.title)}</div>`}
       ${it.pct ? `<div class="bar"><i style="width:${Math.min(100, it.pct)}%"></i></div>` : ''}
       <div class="t" dir="auto">${esc(s.title)}</div>${s.meta ? `<div class="y">${esc(s.meta)}</div>` : ''}
+      ${dl ? '<button class="dl" aria-label="download">⬇</button>' : ''}
     </div>`; }).join('') + '</div>';
 }
 
@@ -493,8 +519,9 @@ const tabs = {
   async continue() {
     $('#title').textContent = t('Continue watching');
     loading();
-    const items = await get('continue');
-    view.innerHTML = cards(items);
+    const [items, dls] = await Promise.all([get('continue'), get('downloads').catch(() => null)]);
+    view.innerHTML = dlSummary(dls) + cards(items);
+    const sum = $('#dlSum'); if (sum) sum.onclick = () => downloadsView();
     view.querySelectorAll('.item').forEach(el => el.onclick = () => {
       const it = items[+el.dataset.i]; play(it.kind, it.id, splitTitle(it.title).title);
     });
@@ -504,7 +531,7 @@ const tabs = {
   channels() { return channels(false, false); },
   remote() {
     $('#title').textContent = t('Remote');
-    view.innerHTML = `<div class="pad" dir="ltr">
+    view.innerHTML = `<div id="vol"></div><div class="pad" dir="ltr">
       <span></span><button data-k="up">▲</button><span></span>
       <button data-k="rew">⏪</button><button data-k="pause">⏯</button><button data-k="fwd">⏩</button>
       <span></span><button data-k="down">▼</button><span></span>
@@ -514,8 +541,92 @@ const tabs = {
     view.querySelectorAll('[data-k]').forEach(b => b.onclick = async () => {
       try { await post('key', { k: b.dataset.k }); if (navigator.vibrate) navigator.vibrate(15); } catch {}
     });
+    volume();
   },
 };
+
+// ---- TV volume (the box's own remote service; paired once with a code shown on the TV) ----
+async function volume(v) {
+  const box = $('#vol'); if (!box) return;
+  if (!v) { try { v = await call('volume'); } catch { return; } }
+  if (!v.paired) {
+    box.innerHTML = `<div class="vol"><div class="vt">${esc(t('TV volume'))}</div>
+      <button class="wide" id="vPair">${esc(t('Connect TV volume'))}</button>
+      <div class="empty" style="padding:6px">${esc(t('Once only: the TV shows a code, you type it here'))}</div></div>`;
+    $('#vPair').onclick = async () => {
+      const r = await post('tvpair', {});
+      if (r && r.error) return toast(t('That didn\'t work: {}', r.error), 5000);
+      box.innerHTML = `<div class="vol"><div class="vt">${esc(t('Type the code shown on the TV'))}</div>
+        <input id="vCode" maxlength="6" autocapitalize="characters" autocomplete="off" dir="ltr" placeholder="A1B2C3">
+        <button class="wide" id="vOk">${esc(t('Connect'))}</button></div>`;
+      $('#vCode').focus();
+      $('#vOk').onclick = async () => {
+        const r2 = await post('tvpair', { code: $('#vCode').value.trim() });
+        if (r2 && r2.error) return toast(t('That didn\'t work: {}', r2.error), 5000);
+        volume(r2);
+      };
+    };
+    return;
+  }
+  const lvl = v.level != null ? (v.muted ? '🔇' : `${v.level} / ${v.max}`) : '–';
+  box.innerHTML = `<div class="vol"><div class="vt">${esc(t('TV volume'))}</div>
+    <div class="vrow" dir="ltr"><button data-v="down">－</button><span class="vl">${esc(lvl)}</span><button data-v="up">＋</button><button data-v="mute">🔇</button></div></div>`;
+  box.querySelectorAll('[data-v]').forEach(b => b.onclick = async () => {
+    if (navigator.vibrate) navigator.vibrate(15);
+    const r = await post('volume', { key: b.dataset.v });
+    if (r && r.error) { if (r.error === 'not paired') return volume(); return toast(t('That didn\'t work: {}', r.error), 4000); }
+    volume(r);
+  });
+}
+
+// ---- Downloads to the USB stick (watch without the internet) ----
+async function queueDownload(p) {
+  const r = await post('download', p);
+  if (r && r.error) return toast(t("That didn't work: {}", r.error), 5000);
+  toast(r.added ? t('Added to downloads') : t('Already in downloads'), 3500);
+}
+const gb = b => (b / 1073741824).toFixed(b >= 10737418240 ? 0 : 1);
+function dlSummary(d) {
+  if (!d || !d.items || !d.items.length) return '';
+  const ready = d.items.filter(i => i.state === 'done').length, run = d.items.find(i => i.state === 'running');
+  const waiting = d.items.filter(i => i.state === 'queued' || i.state === 'running').length;
+  const bits = [ready ? t('{} ready', ready) : '', waiting ? t('{} waiting', waiting) : ''].filter(Boolean).join(' · ');
+  const pct = run && run.total ? ` · ${Math.floor(run.done / run.total * 100)}%` : '';
+  return `<button class="dlsum" id="dlSum">⬇ ${esc(t('Downloads'))}<small>${esc(bits + pct)}</small></button>`;
+}
+let dlTimer = null;
+async function downloadsView() {
+  $('#title').textContent = t('Downloads');
+  clearTimeout(dlTimer);
+  const d = await get('downloads');
+  if (!d) return;
+  const warn = !d.stick ? t('Plug a USB stick into the box first')
+    : d.fs === 'vfat' ? t('This USB stick is FAT32: files over 4 GB won\'t fit. Format it as exFAT on a computer.') : '';
+  const row = i => {
+    const pct = i.total ? Math.floor(i.done / i.total * 100) : 0;
+    const st = i.state === 'done' ? '✓ ' + t('Ready') + (i.total ? ' · ' + gb(i.total) + ' GB' : '')
+      : i.state === 'running' ? t('Downloading {}%', pct) + (d.speed ? ' · ' + (d.speed / 1048576).toFixed(1) + ' MB/s' : '')
+      : i.state === 'failed' ? t("That didn't work: {}", i.error)
+      : d.busy ? t('Waiting – the TV is playing') : (d.night ? t('Waiting for the night') : t('Waiting'));
+    return `<div class="row"><div class="grow"><div dir="auto">${esc(i.title)}</div><div class="g">${esc(st)}</div>
+      ${i.state === 'running' || (i.state === 'queued' && pct) ? `<div class="pb"><i style="width:${pct}%"></i></div>` : ''}</div>
+      <button class="act" data-rm="${esc(i.id)}">✕</button></div>`;
+  };
+  view.innerHTML = `<button class="back">‹ ${esc(t('Back'))}</button>
+    ${warn ? `<div class="warnbox">${esc(warn)}</div>` : ''}
+    ${d.stick ? `<div style="margin:0 0 12px;color:var(--dim)">${esc(t('USB stick: {} GB free of {} GB', gb(d.free), gb(d.size)))}</div>` : ''}
+    ${d.items.length ? d.items.map(row).join('') : `<div class="empty">${esc(t('Nothing here yet'))}</div>`}
+    <label class="tog"><input type="checkbox" id="dlNight" ${d.night ? 'checked' : ''}> ${esc(t('Download only at night (1–7 am)'))}</label>
+    <label class="tog"><input type="checkbox" id="dlDel" ${d.deleteWatched ? 'checked' : ''}> ${esc(t('Delete after watching to the end'))}</label>
+    <div class="empty" style="padding:8px 4px">${esc(t('Play them on the TV as usual: a downloaded one plays from the USB stick, even without internet.'))}</div>`;
+  view.querySelector('.back').onclick = () => go('continue');
+  view.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => { await post('download_remove', { id: b.dataset.rm }); downloadsView(); });
+  $('#dlNight').onchange = e => post('download_settings', { night: e.target.checked ? '1' : '0' });
+  $('#dlDel').onchange = e => post('download_settings', { deleteWatched: e.target.checked ? '1' : '0' });
+  // Progress while a download runs (every 3 s, only on this view).
+  if (d.items.some(i => i.state === 'running' || i.state === 'queued'))
+    dlTimer = setTimeout(() => { if ($('#dlNight') && current === 'continue') downloadsView(); }, 3000);
+}
 
 async function channels(all, editing) {
   $('#title').textContent = t('Channels');
@@ -652,7 +763,10 @@ async function library(kind, title) {
     loading($('#res'));
     const items = await cached('list', { kind, q, cat, limit: 150 });
     if ($('#q') && $('#q').value.trim() !== q) return;
-    $('#res').innerHTML = cards(items);
+    $('#res').innerHTML = cards(items, kind === 'movie');
+    $('#res').querySelectorAll('.dl').forEach(el => el.onclick = e => {
+      e.stopPropagation(); queueDownload({ type: 'movie', id: items[+el.parentNode.dataset.i].id });
+    });
     $('#res').querySelectorAll('.item').forEach(el => el.onclick = () => {
       const it = items[+el.dataset.i];
       kind === 'series' ? episodes(it, () => library(kind, title)) : play('movie', it.id, splitTitle(it.title).title);
@@ -689,10 +803,19 @@ async function episodes(show, back) {
       ? '▶︎ ' + esc(seasons.length > 1 ? t('Play S{} · Episode {}', r.season, r.episode) : t('Play episode {}', r.episode))
       : r ? `▶︎ ${esc(seasons.length > 1 ? t('Resume S{} · Episode {}', r.season, r.episode) : t('Resume episode {}', r.episode))}<small>${esc(left ? t('from {} · {} min left', fmt(r.position), left) : t('from {}', fmt(r.position)))}</small>`
       : '▶︎ ' + esc(t('Start from episode 1'))}</button>
+    <button class="dlbtn" id="dlShow">⬇ ${esc(t('Download to watch without internet'))}</button>
     ${seasons.length > 1 ? `<div class="chips">${seasons.map(x => `<button class="chip" data-s="${esc(x)}">${esc(t('Season {}', x))}</button>`).join('')}</div>` : ''}
     <div id="eps"></div>`;
   view.querySelector('.back').onclick = back;
   $('#resume').onclick = () => play('series', show.id, st.title);
+  $('#dlShow').onclick = () => {
+    const opts = [[3, t('The next {} episodes', 3)], [10, t('The next {} episodes', 10)]];
+    openSheet(`<h3>⬇ ${esc(st.title)}</h3>` + opts.map(o => `<button class="mi" data-n="${o[0]}"><b>⬇</b>${esc(o[1])}</button>`).join('') +
+      `<div class="empty" style="padding:8px 4px">${esc(t('From where you stopped. It downloads when nobody is watching.'))}</div>`);
+    $('#sheet').querySelectorAll('.mi').forEach(b => b.onclick = async () => {
+      closeSheet(); await queueDownload({ type: 'next', id: show.id, n: b.dataset.n });
+    });
+  };
   const plot = $('#plot'); if (plot) plot.onclick = () => plot.classList.toggle('open');
   const key = sameKey(st.title);
   const draw = () => {
@@ -745,10 +868,10 @@ function go(tab) {
   current = tab;
   document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x.dataset.tab === tab));
   window.scrollTo(0, 0);
-  tabs[tab]().catch(() => {});
+  Promise.resolve().then(() => tabs[tab]()).catch(() => {});
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => go(b.dataset.tab));
-function refresh() { if (!document.body.classList.contains('pick') && (current === 'continue' || current === 'channels')) tabs[current]().catch(() => {}); }
+function refresh() { if (!document.body.classList.contains('pick') && (current === 'continue' || current === 'channels')) Promise.resolve().then(() => tabs[current]()).catch(() => {}); }
 
 // ---- Now playing: header line, the timeline, and the next episode ----
 let dragging = false, waitStart = 0, nowTimer = null, last = null;

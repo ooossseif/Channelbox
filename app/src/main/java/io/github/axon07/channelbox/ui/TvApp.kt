@@ -270,8 +270,18 @@ private fun TvAppContent(vm: TvViewModel, settings: AppSettings) {
     val pinRequest by vm.pinRequest.collectAsStateWithLifecycle()
     var popup by remember { mutableStateOf<Popup?>(null) }
     var textInput by remember { mutableStateOf<TextInput?>(null) }
-    val overlayOpen = pinRequest != null || popup != null || textInput != null
+    val tourOpen by vm.tourOpen.collectAsStateWithLifecycle()
+    val syncStep by vm.syncStep.collectAsStateWithLifecycle()
+    val overlayOpen = pinRequest != null || popup != null || textInput != null || tourOpen || syncStep != null
     val weOwnKeys = mode in OWN_KEY_MODES && !overlayOpen
+    // First run: once the first channels are on screen, a short tour (once; Settings opens it again).
+    val tourContext = LocalContext.current
+    LaunchedEffect(allChannels.isNotEmpty(), mode) {
+        if (allChannels.isNotEmpty() && mode == Mode.PLAYER && !Tour.seen(tourContext)) {
+            delay(2_000)
+            if (!Tour.seen(tourContext)) vm.openTour()
+        }
+    }
     LaunchedEffect(overlayOpen) {
         if (!overlayOpen && mode in OWN_KEY_MODES) {
             delay(32)
@@ -1247,6 +1257,8 @@ private fun TvAppContent(vm: TvViewModel, settings: AppSettings) {
     // Pop-ups close first.
     BackHandler(enabled = overlayOpen) {
         when {
+            tourOpen -> vm.closeTour()
+            syncStep != null -> vm.syncStep.value = if (syncStep == SyncStep.Menu) null else SyncStep.Menu
             textInput != null -> textInput = null
             popup != null -> popup = null
             else -> vm.cancelPin()
@@ -1814,6 +1826,10 @@ private fun TvAppContent(vm: TvViewModel, settings: AppSettings) {
         }
         if (!inPip) {
             popup?.let { p -> ActionDialog(p.title, p.subtitle, p.actions) }
+            if (tourOpen && popup == null && textInput == null && pinRequest == null) {
+                TourDialog(remoteAddress = vm.remote.address, onClose = { vm.closeTour() })
+            }
+            syncStep?.let { st -> key(st) { SyncDialogs(vm, st) } }
             textInput?.let { t ->
                 TextInputDialog(
                     title = t.title, initial = t.initial, hint = t.hint, numeric = t.numeric,

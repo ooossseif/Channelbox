@@ -313,6 +313,10 @@ class TvPlayer(
     private fun open(stream: StreamSpec, onDemand: Boolean, startAt: Long = 0) {
         startPosition = startAt.coerceAtLeast(0)
         handler.removeCallbacksAndMessages(null)
+        // Live TV was streaming and a movie/episode starts: on a one-connection account the provider
+        // still counts the channel for a moment after it closes (HTTP 508/509), so give it a head start.
+        val handover = onDemand && !this.onDemand && spec != null &&
+            exo.playbackState != androidx.media3.common.Player.STATE_IDLE
         // Let go of the previous stream first: on one-connection accounts the provider refuses the
         // new channel (HTTP 401/403) while the old connection is still open.
         exo.stop()
@@ -334,7 +338,10 @@ class TvPlayer(
         vodRetries = 0
         refusals = 0
         widevineL3 = false
-        start()
+        if (handover) {
+            _status.value = PlayerStatus.Buffering
+            handler.postDelayed({ if (spec === stream) start() }, 1_500L)
+        } else start()
     }
 
     /** Times in a row the provider refused this stream (connection limit), retried quietly. */
@@ -495,12 +502,16 @@ class TvPlayer(
         // still being closed on a one-connection account. Not a format problem, so don't try other
         // formats (more connections) – wait a moment and ask again, without alarming messages.
         val code = httpCode(error)
-        if (code != null && code in REFUSED && refusals < 4) {
+        val busy = code != null && code in BUSY
+        if (code != null && code in REFUSED && refusals < (if (busy) 5 else 4)) {
             refusals++
             val current = spec
             _status.value = PlayerStatus.Buffering
             handler.removeCallbacksAndMessages(null)
-            handler.postDelayed({ if (spec === current && current != null) start() }, 1_200L * refusals)
+            // "Too many connections": the provider still counts the last stream for a few seconds after
+            // it closed. Asking again quickly only keeps it busy, so wait longer each time (3, 6, 9, 12, 15 s).
+            val wait = if (busy) 3_000L * refusals else 1_200L * refusals
+            handler.postDelayed({ if (spec === current && current != null) start() }, wait)
             return
         }
         if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
@@ -521,7 +532,7 @@ class TvPlayer(
             401, 403 -> "the provider refused it – usually the account is already playing on another device; " +
                 "otherwise the account has ended or the provider blocks this app's user agent (Settings → Network)"
             404, 410 -> "the link no longer works – reload the playlist"
-            429, 456, 458, 509 -> "too many connections on this account – stop it on other devices"
+            429, 456, 458, 508, 509 -> "the account is busy (too many connections) – stop it on other devices, wait a minute and try again"
             in 500..599 -> "the provider's server has a problem"
             else -> null
         }
@@ -727,7 +738,9 @@ class TvPlayer(
 
     companion object {
         /** HTTP codes providers use for "refused" / "too many connections". */
-        private val REFUSED = setOf(401, 403, 429, 456, 458, 509)
+        private val REFUSED = setOf(401, 403, 429, 456, 458, 508, 509)
+        /** The subset that means "this account's connection is still in use". */
+        private val BUSY = setOf(429, 456, 458, 508, 509)
         const val DEFAULT_USER_AGENT = UserAgent.DEFAULT
         private const val KEY_SPEED = "bandwidth_estimate"
         /** First run: about 720p on most providers, then up as soon as the speed is known. */
